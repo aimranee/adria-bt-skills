@@ -50,6 +50,12 @@ class FakeJira:
         self.my_titles, self.project_titles = [], []
         self.sprint_search_fails = False
         self.reject_token = False
+        self.fail_status = 400        # the status the two hooks below answer with: 4xx not carried out, 5xx unknown
+        self.creates_allowed = None   # None: any number of creates succeed; N: the (N+1)th fails with fail_status
+        self.links_fail = False       # every link POST fails with fail_status
+        self.links_dropped = False    # link POSTs answer 201 but Jira does not keep the link
+        self.intercept = None         # f(method, path, body) -> None (carry on), (status, bytes), or raises (e.g. OSError)
+        self.keep_transitions = False  # a transition answers 204 but the status does not change
 
     def add_ticket(self, key, summary, parent=None, project="DEMO", kind="Story", level=0):
         self.issues[key] = _issue(kind, level, summary=summary, parent=parent, project=project)
@@ -71,6 +77,10 @@ class FakeJira:
             return mytime
         self.calls.append((method, path, body))
         assert method in ("GET", "POST"), f"unexpected {method} {path}"
+        if self.intercept is not None:
+            answer = self.intercept(method, path, body)
+            if answer is not None:
+                return answer
         bare = path.split("?")[0]
         query = parse_qs(urlparse(path).query)
         if bare == "/rest/api/3/myself":
@@ -96,11 +106,18 @@ class FakeJira:
         if m and m.group(1) in self.projects:
             return self._ok([{"name": kind, "statuses": self.workflow} for kind in ("Story", "Bug", "Epic")])
         if bare == "/rest/api/3/issue" and method == "POST":
+            made = self.next_id - 100
+            if self.creates_allowed is not None and made >= self.creates_allowed:
+                return self.fail_status, b'{"errorMessages": ["boom"]}'
             key = f"DEMO-{self.next_id}"
             self.next_id += 1
             self.issues[key] = _issue(body["fields"]["issuetype"]["name"])
             return self._ok({"key": key})
         if bare == "/rest/api/3/issueLink" and method == "POST":
+            if self.links_fail:
+                return self.fail_status, b'{"errorMessages": ["link boom"]}'
+            if self.links_dropped:
+                return 201, b""
             blocked = self.issues[body["outwardIssue"]["key"]]
             blocked["fields"]["issuelinks"].append({"type": {"name": "Blocks"}, "inwardIssue": body["inwardIssue"]})
             return 201, b""
@@ -114,7 +131,8 @@ class FakeJira:
                 categories = {"To Do": "new", "In Progress": "indeterminate", "Validation": "indeterminate", "Done": "done"}
                 return self._ok({"transitions": [{"id": i, "to": {"name": n, "statusCategory": {"key": categories[n]}}}
                                                  for i, n in targets.items()]})
-            issue["fields"]["status"]["name"] = targets[body["transition"]["id"]]
+            if not self.keep_transitions:
+                issue["fields"]["status"]["name"] = targets[body["transition"]["id"]]
             return 204, b""
         return 404, b'{"errorMessages": ["not found"]}'
 

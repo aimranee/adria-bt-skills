@@ -2,6 +2,7 @@
 
   setup [PATH] [--set key=value ...] [--dry-run]   configure everything for a folder; asks only what it cannot infer
   status [PATH]                                    what is configured for a folder and what is missing
+  context [PATH] [--json]                          who and where I am, from local files only (no network)
   auth open jira                                   open the page where the Jira API token is created
   auth set jira --from-clipboard [--email E]       check the token on the clipboard, store it, clear the clipboard
   auth set jira [--email E] [--from-claude-json]   store the Jira API token (asked for, never echoed)
@@ -16,7 +17,10 @@
 
 Plan: {"module": "<name>", "sprint": <id>|"none" (optional),
        "tickets": [{"ref", "type", "summary", "description" (markdown), "blockedBy": [ref or KEY]}]}
-Exit codes: 0 done, 1 usage, 2 refused (a rule was broken, nothing written), 3 configuration or API error.
+Exit codes: 0 done, 1 usage, 2 refused (a rule was broken before any write request was sent),
+            3 configuration or API error (no write request was sent, or Jira answered the write with a 4xx status),
+            4 partial (a write request was sent and something failed after it, or it got no answer, an unusable one or
+              a 5xx: the output lists what was written and what was sent with an unknown outcome; check Jira first).
 """
 import argparse
 import getpass
@@ -26,7 +30,7 @@ import sys
 
 from . import adf, config, setup
 from .http import ApiError, Client
-from .jira import Jira, Refused
+from .jira import KEY_RE, Jira, Partial, Refused, check_plan_shape
 from .mytime import MyTime, MyTimeError
 
 
@@ -74,9 +78,15 @@ def cmd_auth_set(args):
             env = json.load(f)["mcpServers"]["atlassian"]["env"]
         email, token = env["JIRA_USERNAME"], env["JIRA_API_TOKEN"]
     else:
-        email = args.email or input("Atlassian account email: ").strip()
-        token = getpass.getpass("Jira API token (hidden): ").strip()
-    me = Jira(Client(config.site()["jira"]["site"], email, token)).me()  # refuse to store a token that fails
+        try:
+            email = args.email or input("Atlassian account email: ").strip()
+            token = getpass.getpass("Jira API token (hidden): ").strip()
+        except EOFError:
+            raise config.ConfigError("no terminal to type the token in; use: adria auth set jira --from-clipboard") from None
+    try:
+        me = Jira(Client(config.site()["jira"]["site"], email, token)).me()  # refuse to store a token that fails
+    except ApiError as e:
+        raise config.ConfigError(f"Jira refused the token (HTTP {e.status}); check it and retry") from None
     _save_protected("jira", email, token)
     print(f"stored the Jira token for {me['displayName']}")
 
@@ -93,6 +103,11 @@ def cmd_setup(args):
 
 def cmd_status(args):
     print(setup.status(args.path, setup.Git()))
+
+
+def cmd_context(args):
+    ctx = setup.context(args.path, setup.Git())
+    print(json.dumps(ctx, indent=2, ensure_ascii=False) if args.json else setup.render_context(ctx))
 
 
 def cmd_auth_status(args):
@@ -148,6 +163,7 @@ def cmd_ticket_mine(args):
 def cmd_ticket_create(args):
     with open(args.plan, encoding="utf-8") as f:
         plan = json.load(f)
+    check_plan_shape(plan)
     all_projects = config.projects()
     owners = [c for c in all_projects.values() if plan.get("module") in (c.get("modules") or {})]
     if len(owners) != 1:
@@ -161,6 +177,12 @@ def cmd_ticket_move(args):
     cfg = config.project(args.key.split("-")[0])
     status = _jira(args.dry_run).move(cfg, args.key, args.stage)
     print(f"dry run OK, {args.key} would move to {status}" if args.dry_run else f"{args.key} is in {status}")
+
+
+def _ticket_key(text):
+    if not KEY_RE.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a ticket key like ABC-123")
+    return text
 
 
 class _Parser(argparse.ArgumentParser):
@@ -199,6 +221,11 @@ def _parser():
     s.add_argument("path", nargs="?", default=".")
     s.set_defaults(run=cmd_status)
 
+    s = groups.add_parser("context")
+    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(run=cmd_context)
+
     project = groups.add_parser("project").add_subparsers(dest="action", required=True)
     s = project.add_parser("show")
     s.add_argument("path", nargs="?", default=".")
@@ -211,7 +238,7 @@ def _parser():
 
     ticket = groups.add_parser("ticket").add_subparsers(dest="action", required=True)
     s = ticket.add_parser("get")
-    s.add_argument("key")
+    s.add_argument("key", type=_ticket_key)
     s.set_defaults(run=cmd_ticket_get)
     s = ticket.add_parser("mine")
     s.add_argument("--project")
@@ -221,7 +248,7 @@ def _parser():
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(run=cmd_ticket_create)
     s = ticket.add_parser("move")
-    s.add_argument("key")
+    s.add_argument("key", type=_ticket_key)
     s.add_argument("stage")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(run=cmd_ticket_move)
@@ -238,7 +265,20 @@ def main(argv=None):
     except Refused as e:
         print("REFUSED, nothing written:\n  " + "\n  ".join(e.reasons))
         return 2
-    except (config.ConfigError, ApiError, MyTimeError, OSError, KeyError, ValueError) as e:
+    except Partial as e:
+        print("PARTIAL, some changes were written:")
+        for line in e.written:
+            print(f"  {line}")
+        print(f"then it failed: {e.failure}")
+        return 4
+    except ApiError as e:
+        if e.status == 401:
+            print("error: Jira rejected the stored token (HTTP 401). Renew it: adria auth open jira, "
+                  "then adria auth set jira --from-clipboard")
+        else:
+            print(f"error: {e}")
+        return 3
+    except (config.ConfigError, MyTimeError, OSError, KeyError, ValueError, TypeError, AttributeError, IndexError) as e:
         print(f"error: {e}")
         return 3
     return 0

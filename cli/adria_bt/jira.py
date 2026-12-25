@@ -7,14 +7,14 @@ import re
 from urllib.parse import quote
 
 from . import adf
-from .http import ApiError
+from .http import ApiError, UnusableAnswer
 
-KEY_RE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
+KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")  # always used with fullmatch: `$` would let a trailing newline through
 MOVABLE_STAGES = ("doing", "review")
 # The only requests the write path will send. There is no update and no delete.
-ALLOWED_WRITES = (re.compile(r"^/rest/api/3/issue$"),
-                  re.compile(r"^/rest/api/3/issueLink$"),
-                  re.compile(r"^/rest/api/3/issue/[A-Z][A-Z0-9]+-\d+/transitions$"))
+ALLOWED_WRITES = (re.compile(r"/rest/api/3/issue"),
+                  re.compile(r"/rest/api/3/issueLink"),
+                  re.compile(r"/rest/api/3/issue/[A-Z][A-Z0-9]+-\d+/transitions"))  # matched with fullmatch
 EPIC_LEVEL = 1
 DONE_CATEGORY = "done"
 SUMMARY_MAX = 255
@@ -31,6 +31,50 @@ class Refused(Exception):
         super().__init__("; ".join(self.reasons))
 
 
+class Partial(Exception):
+    """A write failed after something had already been written. `written` lists what exists in Jira now."""
+
+    def __init__(self, written, failure):
+        self.written, self.failure = list(written), failure
+        super().__init__(failure)
+
+
+def describe(error):
+    """One line saying what went wrong, for the report of a partial outcome."""
+    if isinstance(error, Refused):
+        return "; ".join(error.reasons)
+    if isinstance(error, KeyboardInterrupt):
+        return "interrupted"
+    if isinstance(error, ApiError):
+        return str(error)
+    return f"{type(error).__name__}: {error}"
+
+
+def check_plan_shape(plan):
+    """Refuse a plan that is not shaped like one, with every reason, before anything reads from it."""
+    if not isinstance(plan, dict):
+        raise Refused("the plan must be a JSON object")
+    errors = []
+    if not isinstance(plan.get("module"), str):
+        errors.append("module must be a string")
+    tickets = plan.get("tickets")
+    if tickets is not None and not isinstance(tickets, list):
+        errors.append("tickets must be a list")
+        tickets = []
+    for i, t in enumerate(tickets or [], 1):
+        if not isinstance(t, dict):
+            errors.append(f"ticket {i} must be an object")
+            continue
+        for field in ("ref", "type", "summary", "description"):
+            if t.get(field) is not None and not isinstance(t[field], str):
+                errors.append(f"ticket {i}: {field} must be a string")
+        blocked = t.get("blockedBy")
+        if blocked is not None and not (isinstance(blocked, list) and all(isinstance(b, str) for b in blocked)):
+            errors.append(f"ticket {i}: blockedBy must be a list of strings")
+    if errors:
+        raise Refused(errors)
+
+
 class Jira:
     def __init__(self, client, dry_run=False, out=print):
         self.client, self.dry_run, self.out = client, dry_run, out
@@ -39,12 +83,28 @@ class Jira:
     # ---------- transport ----------
 
     def _write(self, path, body):
-        if not any(p.match(path) for p in ALLOWED_WRITES):
+        if not any(p.fullmatch(path) for p in ALLOWED_WRITES):
             raise Refused(f"write to {path} is not allowed")
         if self.dry_run:
             self.out(f"DRY-RUN POST {path} {json.dumps(body, ensure_ascii=False)}")
             return {}
         return self.client.request("POST", path, body)
+
+    def _send(self, written, label, path, body, check=None):
+        """One write. `written` collects what now exists in Jira, or may. Jira answering with a 4xx status means
+        the request was not carried out; no answer, a 5xx, an unusable answer or an interruption means it may have been,
+        and is listed as `sent, outcome unknown`. `check` raises when a 2xx answer cannot be used."""
+        try:
+            result = self._write(path, body)
+            if check and not self.dry_run:
+                check(result)
+            return result
+        except Refused:
+            raise  # refused before anything was sent
+        except (Exception, KeyboardInterrupt) as e:
+            if not (isinstance(e, ApiError) and e.refused_by_server):
+                written.append(f"sent, outcome unknown: {label}")
+            raise
 
     # ---------- reads ----------
 
@@ -144,14 +204,21 @@ class Jira:
                             raise
         return found
 
+    def _active_sprints(self, cfg):
+        """{id: name} of the project's active sprints."""
+        field = cfg["sprintField"]
+        issues = self.search(f'project = {cfg["key"]} AND sprint in openSprints()', [field])
+        try:
+            return {s["id"]: s["name"] for i in issues for s in (i["fields"].get(field) or [])
+                    if s.get("state") == "active"}
+        except (AttributeError, KeyError, TypeError):
+            raise UnusableAnswer("POST", "/rest/api/3/search/jql", 200, "the sprint data has an unexpected shape") from None
+
     def active_sprint(self, cfg):
         """-> (id, name) of the project's single active sprint, None when it does not use sprints."""
-        field = cfg.get("sprintField")
-        if not field:
+        if not cfg.get("sprintField"):
             return None
-        issues = self.search(f'project = {cfg["key"]} AND sprint in openSprints()', [field])
-        active = {s["id"]: s["name"] for i in issues for s in (i["fields"].get(field) or [])
-                  if s.get("state") == "active"}
+        active = self._active_sprints(cfg)
         if len(active) != 1:
             names = ", ".join(f"{n} ({i})" for i, n in active.items()) or "none"
             raise Refused(f'{cfg["key"]}: expected one active sprint, found {names}; '
@@ -162,7 +229,9 @@ class Jira:
 
     def create_tickets(self, cfg, plan):
         """Create the plan's tickets under the module's epic, then their Blocks links.
-        -> [(ref, key)] in creation order. Raises Refused before any write when a rule is broken."""
+        -> [(ref, key)] in creation order. Raises Refused before any write when a rule is broken, and Partial when
+        a failure comes after a write was sent."""
+        check_plan_shape(plan)
         errors = []
         module = (cfg.get("modules") or {}).get(plan.get("module"))
         if module is None:
@@ -183,7 +252,7 @@ class Jira:
                 errors.append(f"{where}: type {kind!r} is an epic or sub-task in Jira; only standard tickets are created")
             if not summary:
                 errors.append(f"{where}: summary is empty")
-            elif summary.lower().startswith(prefix.lower()):
+            elif re.match(re.escape(prefix) + r"(?![^\W_])", summary, re.IGNORECASE):  # not "Demo-Apps ..."
                 errors.append(f"{where}: summary must not repeat the prefix {prefix!r}; it is added for you")
             elif len(f"{prefix}: {summary}") > SUMMARY_MAX:
                 errors.append(f"{where}: title is longer than {SUMMARY_MAX} characters")
@@ -192,7 +261,7 @@ class Jira:
             for blocker in t.get("blockedBy") or []:
                 if blocker == t.get("ref"):
                     errors.append(f"{where}: blocks itself")
-                elif blocker not in refs and not KEY_RE.match(blocker):
+                elif blocker not in refs and not KEY_RE.fullmatch(blocker):
                     errors.append(f"{where}: blocker {blocker!r} is neither a ref in this plan nor an issue key")
         if errors:
             raise Refused(errors)
@@ -207,16 +276,37 @@ class Jira:
         if errors:
             raise Refused(errors)
 
-        sprint = plan.get("sprint")
+        sprint, sprint_name = plan.get("sprint"), None
         if sprint is None:
             sprint = self.active_sprint(cfg)
-            sprint = sprint[0] if sprint else None
+            sprint, sprint_name = sprint if sprint else (None, None)
         elif sprint == "none":
             sprint = None
-        elif not (cfg.get("sprintField") and isinstance(sprint, int)):
+        elif not (cfg.get("sprintField") and isinstance(sprint, int) and not isinstance(sprint, bool)):
             raise Refused('"sprint" must be a sprint id or "none", in a project that uses sprints')
+        else:
+            try:  # the name is only for the person approving the plan; nothing in finding it may stop a pinned sprint
+                sprint_name = self._active_sprints(cfg).get(sprint)
+            except Exception:
+                pass
+        self.out("sprint: none" if sprint is None else
+                 f"sprint: {sprint_name} ({sprint})" if sprint_name else f"sprint: {sprint}")
 
-        created, keys = [], {}
+        created, keys, written = [], {}, []
+        try:
+            self._write_tickets(cfg, module, prefix, order, sprint, created, keys, written)
+        except (Exception, KeyboardInterrupt) as e:
+            if written:
+                raise Partial(written, describe(e)) from e
+            raise
+        return created
+
+    def _write_tickets(self, cfg, module, prefix, order, sprint, created, keys, written):
+        """The writes of create_tickets. `written` collects a line for everything that may now exist in Jira."""
+        def usable_key(result):
+            if not (isinstance(result, dict) and isinstance(result.get("key"), str) and KEY_RE.fullmatch(result["key"])):
+                raise UnusableAnswer("POST", "/rest/api/3/issue", 200, "the answer holds no ticket key")
+
         for t in order:
             fields = {"project": {"key": cfg["key"]}, "issuetype": {"name": t["type"]},
                       "summary": f'{prefix}: {t["summary"].strip()}',
@@ -225,20 +315,24 @@ class Jira:
                       "assignee": {"accountId": self.me()["accountId"]}}
             if sprint is not None:
                 fields[cfg["sprintField"]] = sprint
-            key = self._write("/rest/api/3/issue", {"fields": fields}).get("key") or f'<{t["ref"]}>'
+            result = self._send(written, fields["summary"], "/rest/api/3/issue", {"fields": fields}, usable_key)
+            key = result.get("key") or f'<{t["ref"]}>'
             keys[t["ref"]] = key
             created.append((t["ref"], key))
+            if not self.dry_run:
+                written.append(f'{key}: {fields["summary"]}')
             self.out(f'{"would create" if self.dry_run else "created"} {key}: {fields["summary"]}')
 
         for t in order:
             for blocker in t.get("blockedBy") or []:
                 # Blocks: the blocker is the inward issue, the blocked ticket the outward one.
-                self._write("/rest/api/3/issueLink", {"type": {"name": "Blocks"},
-                                                      "inwardIssue": {"key": keys.get(blocker, blocker)},
-                                                      "outwardIssue": {"key": keys[t["ref"]]}})
+                label = f'link: {keys.get(blocker, blocker)} blocks {keys[t["ref"]]}'
+                self._send(written, label, "/rest/api/3/issueLink",
+                           {"type": {"name": "Blocks"}, "inwardIssue": {"key": keys.get(blocker, blocker)},
+                            "outwardIssue": {"key": keys[t["ref"]]}})
+                written.append(label)
         if not self.dry_run:
             self._check_links(order, keys)
-        return created
 
     @staticmethod
     def _dependency_order(tickets):
@@ -296,10 +390,21 @@ class Jira:
             raise Refused(f"{key}: cannot tell the category of status {target!r}; refusing to move it")
         if category == DONE_CATEGORY:
             raise Refused(f"{key}: {target!r} is in the done category; nothing is moved to done")
-        self._write(f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": match["id"]}})
+        written = []
+        try:
+            self._send(written, f"transition to {target} for {key}", f"/rest/api/3/issue/{key}/transitions",
+                       {"transition": {"id": match["id"]}})
+        except (Exception, KeyboardInterrupt) as e:
+            if written:
+                raise Partial(written, describe(e)) from e
+            raise
         if self.dry_run:
             return target
-        now = self.issue(key, "status")["fields"]["status"]["name"]
-        if now.lower() != target.lower():
-            raise Refused(f"{key} is in {now!r} after the move, expected {target!r}")
+        written.append(f"transition to {target} sent for {key}")
+        try:
+            now = self.issue(key, "status")["fields"]["status"]["name"]
+            if now.lower() != target.lower():
+                raise Refused(f"{key} is in {now!r} after the move, expected {target!r}")
+        except (Exception, KeyboardInterrupt) as e:
+            raise Partial(written, describe(e)) from e
         return now

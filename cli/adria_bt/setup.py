@@ -928,71 +928,136 @@ def run(path, set_args, connect, git, dry_run=False, settings=None):
 
 
 # =====================================================================================================
-# Status: what is configured for a folder, from local files only
+# Local state: what is configured for a folder, from local files only
 # =====================================================================================================
+
+@dataclass
+class Local:
+    email: str            # the stored Jira email, None when there is no Jira entry (the token itself is never read)
+    profile: dict
+    repos: list           # the folder's repositories that have an origin remote
+    stored: dict          # repos.json
+    cfg: dict             # the project config for the folder, None when there is none
+    module: str           # its module name
+    why: str              # why there is no project or module, when repositories exist but none matches
+    role: str
+    missing: list         # what stops the folder being usable: the pieces both status and context report
+
+
+def local_state(path, git):
+    """Read every local file once. Reads nothing from the network and never the token.
+    An unreadable or invalid file raises ConfigError."""
+    missing = []
+    email = config.stored_email("jira")
+    if not email:
+        missing.append("jira credentials")
+    profile = config.read_json(config.home() / "profile.json")
+    if not profile.get("accountId"):
+        missing.append("profile")
+    repos = [r for r in git.repositories(path) if r.remote]
+    if not repos:
+        missing.append("git repository")
+    stored = config.read_json(config.home() / "repos.json")
+    cfg = name = why = role = None
+    all_projects = config.projects()
+    try:
+        cfg, name = config.resolve([r.remote for r in repos], all_projects)
+    except ConfigError as e:
+        if repos:
+            why = str(e)
+            missing.append("project and module")
+    if cfg:
+        role = (profile.get("roles") or {}).get(cfg["key"])
+        if not role:
+            missing.append("role")
+    return Local(email, profile, repos, stored, cfg, name, why, role, missing)
+
 
 def status(path, git, settings=None):
     """-> text. Reads nothing from the network and never the token."""
-    missing, lines = [], []
+    state = local_state(path, git)
+    lines, missing, profile, cfg = [], list(state.missing), state.profile, state.cfg
 
-    def line(text):
-        lines.append(text)
-
-    try:
-        email = config.stored_email("jira")
-    except ConfigError:
-        email = None
-    if email:
-        line(f"jira credentials: stored for {email}")
+    if state.email:
+        lines.append(f"jira credentials: stored for {state.email}")
     else:
-        line("jira credentials: missing (run: adria auth open jira, then adria auth set jira --from-clipboard)")
-        missing.append("jira credentials")
+        lines.append("jira credentials: missing (run: adria auth open jira, then adria auth set jira --from-clipboard)")
     if credentials_protected(settings or settings_path()):
-        line("credentials protection: on")
+        lines.append("credentials protection: on")
     else:
-        line("credentials protection: missing (run: adria setup)")
+        lines.append("credentials protection: missing (run: adria setup)")
         missing.append("credentials protection")
 
-    try:
-        profile = config.read_json(config.home() / "profile.json")
-    except ConfigError:
-        profile = {}
     if profile.get("accountId"):
-        line(f"profile: {profile.get('displayName', '-')}, detail {profile.get('ticketDetail', 'full')}"
-             + (f", language {profile['language']}" if profile.get("language") else ""))
+        lines.append(f"profile: {profile.get('displayName', '-')}, detail {profile.get('ticketDetail', 'full')}"
+                     + (f", language {profile['language']}" if profile.get("language") else ""))
     else:
-        line("profile: missing (run: adria setup)")
-        missing.append("profile")
+        lines.append("profile: missing (run: adria setup)")
 
-    repos = [r for r in git.repositories(path) if r.remote]
-    if not repos:
-        line(f"folder: no git repository with an origin remote in {path}")
-        missing.append("git repository")
-    stored = config.read_json(config.home() / "repos.json")
-    try:
-        cfg, name = config.resolve([r.remote for r in repos], config.projects())
-    except ConfigError as e:
-        cfg = None
-        if repos:
-            line(f"project: not configured for this folder ({e})")
-            missing.append("project and module")
+    if not state.repos:
+        lines.append(f"folder: no git repository with an origin remote in {path}")
+    elif state.why:
+        lines.append(f"project: not configured for this folder ({state.why})")
     if cfg:
-        module = cfg["modules"][name]
-        role = (profile.get("roles") or {}).get(cfg["key"])
-        line(f"project: {cfg['key']}, module {name}, role {role or 'not set'}")
-        line(f"  title: {module['titlePrefix']}: <summary>, epic {module['epic']}")
-        line("  stages: " + ", ".join(f"{s}={v}" for s, v in cfg["stages"].items()))
-        line(f"  sprints: {'yes' if cfg.get('sprintField') else 'no'}, language {cfg.get('language', 'not set')}")
-        if not role:
-            missing.append("role")
-    for repo in repos:
-        entry = stored.get(repo.remote, {})
+        module = cfg["modules"][state.module]
+        lines.append(f"project: {cfg['key']}, module {state.module}, role {state.role or 'not set'}")
+        lines.append(f"  title: {module['titlePrefix']}: <summary>, epic {module['epic']}")
+        lines.append("  stages: " + ", ".join(f"{s}={v}" for s, v in cfg["stages"].items()))
+        lines.append(f"  sprints: {'yes' if cfg.get('sprintField') else 'no'}, language {cfg.get('language', 'not set')}")
+    for repo in state.repos:
+        entry = state.stored.get(repo.remote, {})
         for kind in ("commit", "branch"):
             if entry.get(kind):
-                line(f"  {_short(repo.remote)} {kind}: {entry[kind]}")
+                lines.append(f"  {_short(repo.remote)} {kind}: {entry[kind]}")
             else:
-                line(f"  {_short(repo.remote)} {kind}: missing")
+                lines.append(f"  {_short(repo.remote)} {kind}: missing")
                 missing.append(f"{kind} template of {_short(repo.remote)}")
-    line("status: ready" if not missing else
-         f"status: not ready, missing {', '.join(missing)}; run adria setup")
+    lines.append("status: ready" if not missing else
+                 f"status: not ready, missing {', '.join(missing)}; run adria setup")
+    return "\n".join(lines)
+
+
+# =====================================================================================================
+# Context: the same local state as one answer for the skills and hooks
+# =====================================================================================================
+
+def context(path, git):
+    """-> dict, every key present, None where unknown. `ready` is the local state having nothing missing."""
+    state = local_state(path, git)
+    profile, cfg = state.profile, state.cfg
+    module = cfg["modules"][state.module] if cfg else None
+    return {
+        "site": config.site()["jira"]["site"],
+        "ready": not state.missing,
+        "missing": state.missing,
+        "user": {"name": profile.get("displayName") if profile.get("accountId") else None, "role": state.role},
+        "project": {"key": cfg["key"], "language": cfg.get("language"), "stages": cfg["stages"],
+                    "ticketTypes": cfg["ticketTypes"], "sprints": bool(cfg.get("sprintField"))} if cfg else None,
+        "module": {"name": state.module, "titlePrefix": module["titlePrefix"], "epic": module["epic"]} if cfg else None,
+        "ticket": {"language": profile.get("language") or (cfg or {}).get("language"),
+                   "detail": profile.get("ticketDetail") or "full"},
+        "repos": [{"remote": r.remote, "commit": state.stored.get(r.remote, {}).get("commit"),
+                   "branch": state.stored.get(r.remote, {}).get("branch")} for r in state.repos],
+    }
+
+
+def render_context(ctx):
+    """The context as a few short lines, ending with `ready` or `not ready: <missing>`."""
+    def show(value):
+        return "unknown" if value is None else value
+
+    user, project, module, ticket = ctx["user"], ctx["project"], ctx["module"], ctx["ticket"]
+    lines = [f"site: {ctx['site']}", f"user: {show(user['name'])}, role {show(user['role'])}"]
+    if project:
+        lines.append(f"project: {project['key']}, {'with' if project['sprints'] else 'no'} sprints, "
+                     f"types {', '.join(project['ticketTypes'])}")
+        lines.append("stages: " + ", ".join(f"{s}={v}" for s, v in project["stages"].items()))
+    else:
+        lines.append("project: unknown")
+    lines.append(f"module: {module['name']}, title {module['titlePrefix']}: <summary>, epic {module['epic']}"
+                 if module else "module: unknown")
+    lines.append(f"tickets: language {show(ticket['language'])}, detail {ticket['detail']}")
+    for repo in ctx["repos"]:
+        lines.append(f"repo {repo['remote']}: commit {show(repo['commit'])}, branch {show(repo['branch'])}")
+    lines.append("ready" if ctx["ready"] else f"not ready: {', '.join(ctx['missing'])}")
     return "\n".join(lines)

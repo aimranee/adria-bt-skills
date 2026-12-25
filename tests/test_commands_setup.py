@@ -316,6 +316,22 @@ class Launchers(unittest.TestCase):
         self.assertIn('cli/adria.py" "$@"', text)
         self.assertNotIn("\r", text, "a CR in a sh script breaks it under Git Bash")
 
+    def test_posix_launcher_requires_python_3_9_and_says_so(self):
+        text = (self.ROOT / "bin" / "adria").read_text(encoding="utf-8")
+        self.assertIn("(3, 9)", text)
+        self.assertIn("Python 3.9 or later", text)
+        self.assertNotIn("3.8", text)
+
+    def test_the_entry_point_says_so_in_one_line_on_an_older_python(self):
+        import runpy
+        import sys
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "version_info", (3, 8, 18, "final", 0)), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            runpy.run_path(str(self.ROOT / "cli" / "adria.py"), run_name="__main__")
+        self.assertEqual(ctx.exception.code, 3)
+        self.assertEqual((out.getvalue() + err.getvalue()).strip(), "adria: Python 3.9 or later is required, this is Python 3.8")
+
     def test_windows_launcher_runs_the_cli_with_the_arguments(self):
         text = (self.ROOT / "bin" / "adria.cmd").read_text(encoding="utf-8")
         self.assertIn("cli\\adria.py", text)

@@ -3,9 +3,9 @@
 HERE=$(cd "$(dirname "$0")" && pwd)
 # On Windows, python3 can be the Microsoft Store stub, which exists but does not run: try each candidate.
 for PY in python3 python py; do
-  if "$PY" -c "import sys; sys.exit(sys.version_info < (3, 8))" >/dev/null 2>&1; then
+  if "$PY" -c "import sys; sys.exit(sys.version_info < (3, 9))" >/dev/null 2>&1; then
     exec "$PY" "$HERE/../cli/adria.py" "$@"
   fi
 done
-echo "adria: Python 3.8 or later is required and was not found" >&2
+echo "adria: Python 3.9 or later is required and was not found" >&2
 exit 3

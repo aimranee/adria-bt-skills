@@ -1,9 +1,30 @@
 import copy
 import unittest
 
-from adria_bt.jira import Jira, Refused
+from unittest import mock
+
+from adria_bt import adf
+from adria_bt.http import ApiError, UnusableAnswer
+from adria_bt.jira import Jira, Partial, Refused
 
 from .fake_jira import ME, PROJECT, FakeJira
+
+
+def nth(path_part, n, answer, method="POST"):
+    """An intercept for FakeJira: the n-th (0-based) request of this method to a path containing path_part gets
+    `answer`: a (status, bytes), or an exception instance to raise."""
+    seen = []
+
+    def intercept(m, path, body):
+        if m != method or path_part not in path:
+            return None
+        seen.append(1)
+        if len(seen) - 1 != n:
+            return None
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+    return intercept
 
 
 def plan(*tickets, **extra):
@@ -159,13 +180,73 @@ class Move(unittest.TestCase):
         self.fake.issues["DEMO-5"]["fields"]["project"]["key"] = "OTHER"
         self.refused("DEMO-5", "doing", "is not in DEMO")
 
+    def partial(self):
+        with self.assertRaises(Partial) as ctx:
+            self.jira.move(PROJECT, "DEMO-5", "doing")
+        return ctx.exception
+
+    def test_a_status_that_differs_on_read_back_is_partial_and_lists_the_transition(self):
+        self.fake.keep_transitions = True
+        e = self.partial()
+        self.assertEqual(e.written, ["transition to In Progress sent for DEMO-5"])
+        self.assertIn("'To Do' after the move", e.failure)
+
+    def test_a_read_back_that_fails_is_partial(self):
+        for answer in ((500, b"{}"), (404, b"{}"), (200, b"{}"), (200, b"[]"), (200, b"not json")):
+            self.fake = FakeJira()
+            self.jira = Jira(self.fake.client(), out=lambda _: None)
+            seen = []
+
+            def after_the_write(method, path, body, answer=answer, seen=seen):
+                if method == "POST" and path.endswith("/transitions"):
+                    seen.append(1)
+                if seen and method == "GET" and "fields=status" in path:
+                    return answer
+            self.fake.intercept = after_the_write
+            e = self.partial()
+            self.assertEqual(e.written, ["transition to In Progress sent for DEMO-5"], answer)
+
+    def test_a_transition_with_no_answer_or_an_unusable_one_is_unknown(self):
+        for answer in (OSError("timed out"), (204, b"garbage"), (200, b"["), (500, b"{}"), (502, b"bad gateway"),
+                       (504, b"")):
+            self.fake = FakeJira()
+            self.jira = Jira(self.fake.client(), out=lambda _: None)
+            self.fake.intercept = nth("/transitions", 0, answer)
+            e = self.partial()
+            self.assertEqual(e.written, ["sent, outcome unknown: transition to In Progress for DEMO-5"], answer)
+
+    def test_a_transition_answered_with_a_4xx_was_not_written_and_is_a_plain_error(self):
+        for status in (400, 403, 404, 409):
+            self.fake.intercept = nth("/transitions", 0, (status, b'{"errorMessages": ["no"]}'))
+            with self.assertRaises(ApiError) as ctx:
+                self.jira.move(PROJECT, "DEMO-5", "doing")
+            self.assertEqual(ctx.exception.status, status)
+
+    def test_an_interruption_after_the_transition_is_partial(self):
+        seen = []
+
+        def interrupt(method, path, body):
+            if method == "POST" and path.endswith("/transitions"):
+                seen.append(1)
+            if seen and method == "GET":
+                raise KeyboardInterrupt()
+        self.fake.intercept = interrupt
+        self.assertIn("interrupted", self.partial().failure)
+
+    def test_a_dry_run_that_fails_is_not_partial(self):
+        jira = Jira(self.fake.client(), dry_run=True, out=lambda _: None)
+        self.fake.intercept = nth("/transitions", 0, (500, b"{}"), method="GET")
+        with self.assertRaises(ApiError):
+            jira.move(PROJECT, "DEMO-5", "doing")
+
 
 class WritePath(unittest.TestCase):
     def test_only_three_endpoints_can_be_written(self):
         fake = FakeJira()
         jira = Jira(fake.client())
         for path in ("/rest/api/3/issue/DEMO-5", "/rest/api/3/issue/DEMO-5/comment", "/rest/api/3/project",
-                     "/rest/api/3/issue/DEMO-5/transitions/../../DEMO-1"):
+                     "/rest/api/3/issue/DEMO-5/transitions/../../DEMO-1", "/rest/api/3/issue\n",
+                     "/rest/api/3/issueLink\n", "/rest/api/3/issue/DEMO-5/transitions\n"):
             with self.assertRaises(Refused):
                 jira._write(path, {})
         self.assertEqual(fake.calls, [])
@@ -176,6 +257,382 @@ class WritePath(unittest.TestCase):
         jira.create_tickets(PROJECT, plan(ticket("ui", ["api"]), ticket("api")))
         jira.move(PROJECT, "DEMO-5", "review")
         self.assertEqual({m for m, _, _ in fake.calls}, {"GET", "POST"})
+
+
+class PartialCreate(unittest.TestCase):
+    """Once something is written, a later failure is a partial outcome that lists what exists."""
+
+    def setUp(self):
+        self.fake = FakeJira()
+        self.jira = Jira(self.fake.client(), out=lambda line: None)
+        self.plan = plan(ticket("ui", ["api"]), ticket("api"), ticket("docs"))
+
+    def partial(self, cfg=PROJECT):
+        with self.assertRaises(Partial) as ctx:
+            self.jira.create_tickets(cfg, self.plan)
+        return ctx.exception
+
+    TICKETS = ["DEMO-100: Demo-App: Do api", "DEMO-101: Demo-App: Do docs", "DEMO-102: Demo-App: Do ui"]
+
+    def test_a_later_ticket_refused_with_a_4xx_was_not_written_and_only_the_earlier_ones_are_listed(self):
+        self.fake.creates_allowed = 2
+        e = self.partial()
+        self.assertEqual(e.written, self.TICKETS[:2])
+        self.assertIn("HTTP 400", e.failure)
+        self.assertEqual(sorted(k for k in self.fake.issues if int(k.split("-")[1]) >= 100), ["DEMO-100", "DEMO-101"])
+
+    def test_a_later_ticket_answered_with_a_5xx_is_unknown(self):
+        for status in (500, 502, 504):
+            self.fake = FakeJira()
+            self.jira = Jira(self.fake.client(), out=lambda line: None)
+            self.fake.creates_allowed, self.fake.fail_status = 2, status
+            e = self.partial()
+            self.assertEqual(e.written, self.TICKETS[:2] + ["sent, outcome unknown: Demo-App: Do ui"], status)
+            self.assertIn(f"HTTP {status}", e.failure)
+
+    def test_a_link_refused_with_a_4xx_lists_the_tickets_and_no_unknown_line(self):
+        self.fake.links_fail = True
+        e = self.partial()
+        self.assertEqual(e.written, self.TICKETS)
+        self.assertIn("HTTP 400", e.failure)
+
+    def test_a_link_answered_with_a_5xx_is_unknown(self):
+        self.fake.links_fail, self.fake.fail_status = True, 502
+        e = self.partial()
+        self.assertEqual(e.written, self.TICKETS + ["sent, outcome unknown: link: DEMO-100 blocks DEMO-102"])
+        self.assertIn("HTTP 502", e.failure)
+
+    def test_a_later_link_failing_also_lists_the_links_that_were_made(self):
+        for status in (404, 503):
+            self.fake = FakeJira()
+            self.jira = Jira(self.fake.client(), out=lambda line: None)
+            plan_ = plan(ticket("a"), ticket("b", ["a"]), ticket("c", ["a", "b"]))
+            real = self.fake._transport
+            links = []
+
+            def flaky(method, url, headers, data, status=status, links=links, real=real):
+                if url.endswith("/issueLink"):
+                    links.append(1)
+                    if len(links) == 2:
+                        return status, b"{}"
+                return real(method, url, headers, data)
+            self.jira.client._transport = flaky
+            with self.assertRaises(Partial) as ctx:
+                self.jira.create_tickets(PROJECT, plan_)
+            written = ctx.exception.written
+            self.assertEqual(written[:4], ["DEMO-100: Demo-App: Do a", "DEMO-101: Demo-App: Do b",
+                                           "DEMO-102: Demo-App: Do c", "link: DEMO-100 blocks DEMO-101"])
+            self.assertEqual(written[4:], [] if status == 404 else ["sent, outcome unknown: link: DEMO-100 blocks DEMO-102"],
+                             status)
+
+    def test_a_link_missing_afterwards_lists_what_was_written(self):
+        self.fake.links_dropped = True
+        e = self.partial()
+        self.assertEqual(len(e.written), 3 + 1, "three tickets and the one link that was sent")
+        self.assertIn("not shown as blocked by", e.failure)
+
+    def test_a_4xx_on_the_first_write_is_a_plain_error(self):
+        self.fake.creates_allowed = 0
+        with self.assertRaises(ApiError) as ctx:
+            self.jira.create_tickets(PROJECT, self.plan)
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual([k for k in self.fake.issues if int(k.split("-")[1]) >= 100], [], "nothing was created")
+
+    def test_a_5xx_on_the_first_write_is_unknown_even_though_nothing_came_back(self):
+        for status in (500, 502, 504):
+            self.fake = FakeJira()
+            self.jira = Jira(self.fake.client(), out=lambda line: None)
+            self.fake.creates_allowed, self.fake.fail_status = 0, status
+            self.unknown(None, ["sent, outcome unknown: Demo-App: Do api"], f"HTTP {status}")
+
+    def test_a_dry_run_never_reports_a_partial_outcome(self):
+        """The first ticket 'would be created', then the second fails: still a plain error, nothing was sent."""
+        jira = Jira(self.fake.client(), dry_run=True, out=lambda line: None)
+        real, calls = adf.from_markdown, []
+
+        def fails_second(text):
+            calls.append(1)
+            if len(calls) == 2:
+                raise ValueError("cannot convert")
+            return real(text)
+        with mock.patch.object(adf, "from_markdown", fails_second), self.assertRaises(ValueError):
+            jira.create_tickets(PROJECT, self.plan)
+        self.assertEqual(self.fake.writes, [])
+
+    # ---- a write that was sent but whose outcome is not known ----
+
+    def unknown(self, intercept, expected_written, failure=None, plan_=None):
+        if intercept is not None:
+            self.fake.intercept = intercept
+        with self.assertRaises(Partial) as ctx:
+            self.jira.create_tickets(PROJECT, plan_ or self.plan)
+        self.assertEqual(ctx.exception.written, expected_written)
+        if failure:
+            self.assertIn(failure, ctx.exception.failure)
+        return ctx.exception
+
+    def test_a_second_create_with_a_body_that_is_not_json_is_unknown_and_the_first_is_listed(self):
+        self.unknown(nth("/rest/api/3/issue", 1, (200, b"<html>gateway</html>")),
+                     ["DEMO-100: Demo-App: Do api", "sent, outcome unknown: Demo-App: Do docs"], "not JSON")
+
+    def test_a_second_create_answering_a_list_is_unknown(self):
+        self.unknown(nth("/rest/api/3/issue", 1, (200, b"[]")),
+                     ["DEMO-100: Demo-App: Do api", "sent, outcome unknown: Demo-App: Do docs"], "holds no ticket key")
+
+    def test_a_create_answering_without_a_usable_key_is_unknown(self):
+        for body in (b"{}", b'{"key": 5}', b'{"key": "not a key"}', b'{"key": "DEMO-1\\n"}', b"null", b"3"):
+            self.fake = FakeJira()
+            self.jira = Jira(self.fake.client(), out=lambda line: None)
+            self.unknown(nth("/rest/api/3/issue", 0, (200, body)), ["sent, outcome unknown: Demo-App: Do api"],
+                         "holds no ticket key")
+
+    def test_a_first_create_that_times_out_is_unknown_not_a_plain_error(self):
+        e = self.unknown(nth("/rest/api/3/issue", 0, OSError("timed out")), ["sent, outcome unknown: Demo-App: Do api"])
+        self.assertIn("no answer", e.failure)
+
+    def test_a_first_create_with_an_unusable_2xx_body_is_unknown(self):
+        self.unknown(nth("/rest/api/3/issue", 0, (201, b"oops")), ["sent, outcome unknown: Demo-App: Do api"])
+
+    def test_a_link_answering_with_a_body_that_is_not_json_is_unknown(self):
+        e = self.unknown(nth("/rest/api/3/issueLink", 0, (201, b"created")),
+                         ["DEMO-100: Demo-App: Do api", "DEMO-101: Demo-App: Do docs", "DEMO-102: Demo-App: Do ui",
+                          "sent, outcome unknown: link: DEMO-100 blocks DEMO-102"])
+        self.assertIn("not JSON", e.failure)
+
+    def test_a_link_that_times_out_is_unknown(self):
+        self.unknown(nth("/rest/api/3/issueLink", 0, OSError("timed out")),
+                     ["DEMO-100: Demo-App: Do api", "DEMO-101: Demo-App: Do docs", "DEMO-102: Demo-App: Do ui",
+                      "sent, outcome unknown: link: DEMO-100 blocks DEMO-102"])
+
+    # ---- a write Jira answered with an error was not written ----
+
+    def test_an_answered_error_on_the_first_create_is_a_plain_error(self):
+        self.fake.intercept = nth("/rest/api/3/issue", 0, (403, b'{"errorMessages": ["no"]}'))
+        with self.assertRaises(ApiError) as ctx:
+            self.jira.create_tickets(PROJECT, self.plan)
+        self.assertEqual(ctx.exception.status, 403)
+
+    def test_an_answered_error_on_a_later_create_lists_only_what_exists(self):
+        self.fake.intercept = nth("/rest/api/3/issue", 1, (400, b'{"errors": {}}'))
+        with self.assertRaises(Partial) as ctx:
+            self.jira.create_tickets(PROJECT, self.plan)
+        self.assertEqual(ctx.exception.written, ["DEMO-100: Demo-App: Do api"])
+
+    # ---- failures after a write, whatever they are ----
+
+    def test_a_link_check_that_reads_back_nothing_useful_is_partial(self):
+        for payload in (b"{}", b'{"fields": {"issuelinks": [{"type": 5}]}}', b'{"fields": {"issuelinks": [{}]}}',
+                        b'{"fields": null}', b"[]"):
+            self.fake = FakeJira()
+            self.jira = Jira(self.fake.client(), out=lambda line: None)
+            e = self.unknown(nth("fields=issuelinks", 0, (200, payload), method="GET"),
+                             ["DEMO-100: Demo-App: Do api", "DEMO-101: Demo-App: Do docs", "DEMO-102: Demo-App: Do ui",
+                              "link: DEMO-100 blocks DEMO-102"])
+            self.assertTrue(e.failure, payload)
+
+    def test_an_interruption_after_a_write_is_partial_and_before_any_write_is_not(self):
+        self.fake.intercept = nth("fields=issuelinks", 0, KeyboardInterrupt(), method="GET")
+        with self.assertRaises(Partial) as ctx:
+            self.jira.create_tickets(PROJECT, self.plan)
+        self.assertEqual(len(ctx.exception.written), 4)
+        self.assertIn("interrupted", ctx.exception.failure)
+        self.fake = FakeJira()
+        self.jira = Jira(self.fake.client(), out=lambda line: None)
+        self.fake.intercept = nth("/rest/api/3/issue/DEMO-1", 0, KeyboardInterrupt(), method="GET")
+        with self.assertRaises(KeyboardInterrupt):
+            self.jira.create_tickets(PROJECT, self.plan)
+
+    def test_an_interruption_while_a_create_is_in_flight_leaves_it_unknown(self):
+        self.unknown(nth("/rest/api/3/issue", 1, KeyboardInterrupt()),
+                     ["DEMO-100: Demo-App: Do api", "sent, outcome unknown: Demo-App: Do docs"], "interrupted")
+
+
+class Transport(unittest.TestCase):
+    def client(self, transport):
+        from adria_bt.http import Client
+        return Client("https://jira.test", "me@test", "token", transport=transport)
+
+    def test_a_cut_answer_is_no_answer(self):
+        import http.client
+
+        def cut(*a):
+            raise http.client.IncompleteRead(b"partial")
+        with self.assertRaises(ApiError) as ctx:
+            self.client(cut).request("POST", "/x", {})
+        self.assertEqual(ctx.exception.status, 0)
+        self.assertFalse(ctx.exception.refused_by_server)
+
+    def test_a_2xx_body_that_is_not_json_is_an_unusable_answer_not_a_refusal(self):
+        with self.assertRaises(UnusableAnswer) as ctx:
+            self.client(lambda *a: (201, b"<html>")).request("POST", "/x", {})
+        self.assertEqual(ctx.exception.status, 201)
+        self.assertFalse(ctx.exception.refused_by_server)
+
+    def test_only_a_4xx_status_is_a_refusal_by_the_server(self):
+        for status, refused in ((400, True), (401, True), (404, True), (499, True), (500, False), (502, False),
+                                (504, False)):
+            with self.assertRaises(ApiError) as ctx:
+                self.client(lambda *a, status=status: (status, b"{}")).request("POST", "/x", {})
+            self.assertEqual(ctx.exception.refused_by_server, refused, status)
+
+
+class MalformedPlans(unittest.TestCase):
+    """A plan that is not shaped like a plan is refused with a reason, never a traceback."""
+
+    def setUp(self):
+        self.fake = FakeJira()
+        self.jira = Jira(self.fake.client(), out=lambda _: None)
+
+    def refused(self, the_plan, text):
+        with self.assertRaises(Refused) as ctx:
+            self.jira.create_tickets(PROJECT, the_plan)
+        self.assertIn(text, str(ctx.exception), the_plan)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_the_plan_must_be_an_object(self):
+        for bad in ([], "plan", 3, None, [ticket("a")]):
+            self.refused(bad, "plan must be a JSON object")
+
+    def test_module_must_be_a_string(self):
+        for bad in (["Demo-App"], {"a": 1}, 4):
+            self.refused({"module": bad, "tickets": [ticket("a")]}, "module must be a string")
+
+    def test_tickets_must_be_a_list_of_objects(self):
+        for bad in ("a", {"ref": "a"}, 3):
+            self.refused({"module": "Demo-App", "tickets": bad}, "tickets must be a list")
+        for bad in ("a", 3, None, ["a"]):
+            self.refused(plan(bad), "must be an object")
+
+    def test_text_fields_must_be_strings(self):
+        for field in ("ref", "type", "summary", "description"):
+            for bad in (5, ["x"], {"a": 1}, True):
+                t = ticket("a")
+                t[field] = bad
+                self.refused(plan(t), f"{field} must be a string")
+
+    def test_blocked_by_must_be_a_list_of_strings(self):
+        for bad in ("t1", 5, {"a": 1}, [1], ["t1", None]):
+            t = ticket("a")
+            t["blockedBy"] = bad
+            self.refused(plan(ticket("t1"), t), "blockedBy must be a list of strings")
+
+    def test_a_missing_blocked_by_or_a_null_one_is_fine(self):
+        t = ticket("a")
+        del t["blockedBy"]
+        u = ticket("b")
+        u["blockedBy"] = None
+        self.assertEqual(len(self.jira.create_tickets(PROJECT, plan(t, u))), 2)
+
+    def test_a_blocker_key_must_match_exactly(self):
+        for bad in ("DEMO-5\n", "DEMO-5 ", "xDEMO-5x", "demo-5", "DEMO-5;"):
+            self.refused(plan(ticket("a", [bad])), "neither a ref")
+        self.assertEqual(len(self.jira.create_tickets(PROJECT, plan(ticket("a", ["DEMO-5"])))), 1)
+
+    def test_the_sprint_must_be_an_id_or_none(self):
+        for bad in (True, False, "7", 1.5, [7], {"id": 7}):
+            self.refused(plan(ticket("a"), sprint=bad), '"sprint" must be')
+
+
+class PrefixCheck(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeJira()
+        self.jira = Jira(self.fake.client(), out=lambda _: None)
+
+    def accepted(self, summary):
+        self.assertEqual(len(self.jira.create_tickets(PROJECT, plan(ticket("a", summary=summary)))), 1, summary)
+
+    def refused(self, summary):
+        with self.assertRaises(Refused) as ctx:
+            self.jira.create_tickets(PROJECT, plan(ticket("a", summary=summary)))
+        self.assertIn("must not repeat the prefix", str(ctx.exception), summary)
+
+    def test_a_word_that_merely_starts_with_the_prefix_is_fine(self):
+        for summary in ("Demo-Apps list page", "Demo-Appointment form", "Demo-App2 screen"):
+            self.accepted(summary)
+
+    def test_the_prefix_followed_by_nothing_or_a_separator_is_refused(self):
+        for summary in ("Demo-App", "Demo-App: list", "demo-app list page", "Demo-App - list", "DEMO-APP, list",
+                        "Demo-App\tlist"):
+            self.refused(summary)
+
+
+class PinnedSprintName(unittest.TestCase):
+    """The sprint's name is only for the person approving; no failure in finding it may stop a pinned sprint."""
+
+    def setUp(self):
+        self.fake = FakeJira()
+        self.lines = []
+        self.jira = Jira(self.fake.client(), out=self.lines.append)
+
+    def test_a_failed_name_lookup_does_not_stop_a_pinned_sprint(self):
+        self.fake.sprint_search_fails = True
+        self.jira.create_tickets(PROJECT, plan(ticket("a"), sprint=9))
+        self.assertEqual(self.lines[0], "sprint: 9")
+        self.assertEqual(self.fake.writes[0][2]["fields"]["customfield_1"], 9)
+
+    def test_a_malformed_sprint_answer_does_not_stop_a_pinned_sprint(self):
+        for sprints in (["garbage"], [{"state": "active"}], [{"id": 7, "state": "active"}], "text", [None, 3]):
+            self.fake = FakeJira()
+            self.fake.sprints = sprints
+            self.lines.clear()
+            self.jira = Jira(self.fake.client(), out=self.lines.append)
+            self.jira.create_tickets(PROJECT, plan(ticket("a"), sprint=7))
+            self.assertEqual(self.lines[0], "sprint: 7", sprints)
+
+    def test_a_sprint_search_answering_something_else_than_an_object_does_not_stop_a_pinned_sprint(self):
+        self.fake.intercept = nth("/search/jql", 0, (200, b"[]"))
+        self.jira.create_tickets(PROJECT, plan(ticket("a"), sprint=7))
+        self.assertEqual(self.lines[0], "sprint: 7")
+
+    def test_a_malformed_sprint_answer_for_the_active_sprint_is_an_error_not_a_guess(self):
+        self.fake.sprints = ["garbage"]
+        with self.assertRaises(UnusableAnswer):
+            self.jira.create_tickets(PROJECT, plan(ticket("a")))
+        self.assertEqual(self.fake.writes, [])
+
+
+class SprintLine(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeJira()
+        self.lines = []
+
+    def run_plan(self, cfg=PROJECT, dry_run=False, **extra):
+        Jira(self.fake.client(), dry_run=dry_run, out=self.lines.append).create_tickets(cfg, plan(ticket("a"), **extra))
+        return self.lines
+
+    def test_the_active_sprint_is_named_before_the_first_write(self):
+        for dry_run in (True, False):
+            self.lines.clear()
+            lines = self.run_plan(dry_run=dry_run)
+            self.assertEqual(lines[0], "sprint: Sprint 7 (7)")
+
+    def test_the_sprint_line_comes_before_any_request_is_written(self):
+        writes_when_printed = []
+        jira = Jira(self.fake.client(), out=lambda line: writes_when_printed.append(
+            (line, len(self.fake.writes))) if line.startswith("sprint:") else None)
+        jira.create_tickets(PROJECT, plan(ticket("a")))
+        self.assertEqual(writes_when_printed, [("sprint: Sprint 7 (7)", 0)])
+
+    def test_a_pinned_sprint_shows_the_name_when_it_is_the_active_one(self):
+        self.assertEqual(self.run_plan(sprint=7)[0], "sprint: Sprint 7 (7)")
+
+    def test_a_pinned_sprint_that_is_not_active_shows_the_id(self):
+        self.assertEqual(self.run_plan(sprint=9)[0], "sprint: 9")
+
+    def test_a_pinned_sprint_works_when_there_is_no_single_active_sprint(self):
+        self.fake.sprints = []
+        self.assertEqual(self.run_plan(sprint=9)[0], "sprint: 9")
+
+    def test_none_is_said_when_the_plan_opts_out_or_the_project_has_no_sprints(self):
+        self.assertEqual(self.run_plan(sprint="none")[0], "sprint: none")
+        self.lines.clear()
+        cfg = dict(copy.deepcopy(PROJECT), sprintField=None)
+        self.assertEqual(self.run_plan(cfg)[0], "sprint: none")
+
+    def test_a_refused_plan_prints_no_sprint_line(self):
+        with self.assertRaises(Refused):
+            Jira(self.fake.client(), out=self.lines.append).create_tickets(PROJECT, plan())
+        self.assertEqual(self.lines, [])
 
 
 if __name__ == "__main__":
