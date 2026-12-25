@@ -1,5 +1,13 @@
 {
   "jira": {
     "site": "https://adria-bt.atlassian.net"
+  },
+  "mytime": {
+    "cloudId": "45d05ead-fbe0-4191-9942-75640a43249c",
+    "environmentId": "c399d027-00bd-414b-8bda-c85973c70827",
+    "appId": "34eb4456-4560-405b-b8b7-d5c25fa5e3d2",
+    "workspaceId": "1adbc58f-7bd6-4c10-b31d-d1c7a594d3f8",
+    "moduleKey": "tempoadria",
+    "managersGroup": "adria-tempo-managers"
   }
 }
