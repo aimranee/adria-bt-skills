@@ -6,7 +6,16 @@ Author: Aimrane Essakhi. Private repository; see [LICENSE](LICENSE).
 
 ## Status
 
-Milestone 1 of 6: the CLI core. The skills come next. The design, the build order and what is still unverified are in [docs/design.md](docs/design.md).
+Milestones 1 and 2 of 6 are done: the CLI core and `setup`. The ticket flow comes next. The design, the build order and what is still unverified are in [docs/design.md](docs/design.md).
+
+## Install
+
+```
+claude plugin marketplace add aimranee/adria-bt-skills
+claude plugin install adria-bt@aimranee
+```
+
+Then open a product folder and run `/adria-bt:setup`.
 
 ## The CLI
 
