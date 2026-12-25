@@ -246,7 +246,7 @@ python cli/adria.py --help
 python docs/demo/make_demo.py     # rebuild the animation
 ```
 
-The rules for contributing are in [CLAUDE.md](CLAUDE.md), and the reasons behind the design are in [docs/design.md](docs/design.md).
+The reasons behind the design are in [docs/design.md](docs/design.md).
 
 ## Credits
 
