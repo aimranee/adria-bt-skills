@@ -1,6 +1,6 @@
 # adria-bt
 
-Role-aware Claude Code skills for teams on Jira, Bitbucket and MyTime: grill an idea, turn it into a spec, split it into tickets, build it, open the pull request and log the time.
+Role-aware Claude Code skills for teams on Jira, Bitbucket and MyTime: challenge an idea, turn it into a spec, split it into tickets, build it, open the pull request and log the time.
 
 Author: Aimrane Essakhi. Private repository; see [LICENSE](LICENSE).
 

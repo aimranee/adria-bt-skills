@@ -7,7 +7,7 @@
     {
       "name": "adria-bt",
       "source": ".",
-      "description": "Role-aware skills for teams on Jira, Bitbucket and MyTime: grill, spec, tickets, code, pull request, timesheet."
+      "description": "Role-aware skills for teams on Jira, Bitbucket and MyTime: challenge, spec, tickets, code, pull request, timesheet."
     }
   ]
 }
