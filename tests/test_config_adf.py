@@ -17,6 +17,32 @@ class Remotes(unittest.TestCase):
                     "bitbucket.org/acme/demo-backend/"):
             self.assertEqual(config.normalize_remote(url), want, url)
 
+    def test_every_bitbucket_cloud_host_is_the_same_repository(self):
+        want = "bitbucket.org/acme/demo-backend"
+        for url in ("git@ssh.bitbucket.org:acme/demo-backend.git", "git@ssh.bitbucket.org:acme/demo-backend",
+                    "ssh://git@ssh.bitbucket.org/acme/demo-backend.git",
+                    "ssh://git@altssh.bitbucket.org:443/acme/demo-backend.git",
+                    "ssh://git@ssh.bitbucket.org:22/acme/demo-backend",
+                    "https://someone:s3cret@bitbucket.org/acme/demo-backend.git",
+                    "https://bitbucket.org:443/acme/demo-backend",
+                    "git@Bitbucket.org:Acme/Demo-Backend.git",
+                    # the forms an earlier version of setup stored
+                    "ssh.bitbucket.org/acme/demo-backend", "altssh.bitbucket.org:443/acme/demo-backend"):
+            self.assertEqual(config.normalize_remote(url), want, url)
+
+    def test_a_workspace_that_starts_with_a_digit_is_not_a_port(self):
+        for url in ("git@bitbucket.org:42acme/demo.git", "git@ssh.bitbucket.org:42acme/demo",
+                    "https://bitbucket.org/42acme/demo"):
+            self.assertEqual(config.normalize_remote(url), "bitbucket.org/42acme/demo", url)
+        self.assertEqual(config.normalize_remote("git@bitbucket.org:2026/demo.git"), "bitbucket.org/2026/demo")
+
+    def test_no_part_of_an_embedded_credential_survives(self):
+        for url in ("https://x-token-auth:aaa@bbb@bitbucket.org/acme/demo.git",
+                    "https://someone:aaa@bbb@host.test/acme/demo.git"):
+            out = config.normalize_remote(url)
+            self.assertNotIn("aaa", out, url)
+            self.assertNotIn("bbb", out, url)
+
     def test_a_port_is_not_mistaken_for_an_scp_path(self):
         self.assertEqual(config.normalize_remote("ssh://git@host:7999/acme/demo.git"), "host:7999/acme/demo")
 

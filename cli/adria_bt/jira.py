@@ -16,6 +16,7 @@ ALLOWED_WRITES = (re.compile(r"/rest/api/3/issue"),
                   re.compile(r"/rest/api/3/issueLink"),
                   re.compile(r"/rest/api/3/issue/[A-Z][A-Z0-9]+-\d+/transitions"))  # matched with fullmatch
 EPIC_LEVEL = 1
+MOVABLE_LEVELS = (0, -1)   # a standard ticket, a sub-task
 DONE_CATEGORY = "done"
 SUMMARY_MAX = 255
 SPRINT_FIELD_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
@@ -48,6 +49,30 @@ def describe(error):
     if isinstance(error, ApiError):
         return str(error)
     return f"{type(error).__name__}: {error}"
+
+
+def block_links(fields):
+    """(blocks this one, the issue at the other end) for each Blocks link of an issue's fields."""
+    for link in fields.get("issuelinks") or []:
+        if link["type"]["name"] == "Blocks":
+            yield "inwardIssue" in link, link.get("inwardIssue") or link.get("outwardIssue")
+
+
+def open_blockers(fields, projects):
+    """Keys of the blockers not finished yet, from the status each link carries: short of the done stage of the
+    blocker's project when it is configured, else outside the done category. A link with no status says nothing."""
+    found = []
+    for blocking, other in block_links(fields):
+        status = (other.get("fields") or {}).get("status") or {}
+        name, category = status.get("name"), (status.get("statusCategory") or {}).get("key")
+        cfg = projects.get(other["key"].rsplit("-", 1)[0])
+        if cfg:
+            still_open = bool(name) and name.lower() != cfg["stages"]["done"].lower()
+        else:
+            still_open = bool(category) and category != DONE_CATEGORY
+        if blocking and still_open:
+            found.append(other["key"])
+    return found
 
 
 def check_plan_shape(plan):
@@ -227,10 +252,14 @@ class Jira:
 
     # ---------- create ----------
 
-    def create_tickets(self, cfg, plan):
+    def create_tickets(self, cfg, plan, approve=None):
         """Create the plan's tickets under the module's epic, then their Blocks links.
         -> [(ref, key)] in creation order. Raises Refused before any write when a rule is broken, and Partial when
-        a failure comes after a write was sent."""
+        a failure comes after a write was sent.
+
+        Everything is resolved before the first write. `approve(requests, sprint, sprint_name)` is then given what will
+        be sent and may raise Refused: `requests` is every body as it goes, except that the sprint's value reads
+        "<sprint>" and, in a link, a ticket not created yet is "<its ref>"; `sprint` is the id or None."""
         check_plan_shape(plan)
         errors = []
         module = (cfg.get("modules") or {}).get(plan.get("module"))
@@ -289,33 +318,56 @@ class Jira:
                 sprint_name = self._active_sprints(cfg).get(sprint)
             except Exception:
                 pass
+        bodies = [self._issue_body(cfg, module, prefix, t, sprint) for t in order]
+        if approve:
+            field = cfg.get("sprintField")
+            requests = [[t["ref"], {k: "<sprint>" if k == field else v for k, v in body["fields"].items()}]
+                        for t, body in zip(order, bodies)]
+            unmade = {t["ref"]: f'<{t["ref"]}>' for t in order}
+            requests += [self._link_body(blocker, ref, unmade) for blocker, ref in self._links(order)]
+            approve(requests, sprint, sprint_name)
         self.out("sprint: none" if sprint is None else
                  f"sprint: {sprint_name} ({sprint})" if sprint_name else f"sprint: {sprint}")
 
         created, keys, written = [], {}, []
         try:
-            self._write_tickets(cfg, module, prefix, order, sprint, created, keys, written)
+            self._write_tickets(order, bodies, created, keys, written)
         except (Exception, KeyboardInterrupt) as e:
             if written:
                 raise Partial(written, describe(e)) from e
             raise
         return created
 
-    def _write_tickets(self, cfg, module, prefix, order, sprint, created, keys, written):
+    def _issue_body(self, cfg, module, prefix, ticket, sprint):
+        fields = {"project": {"key": cfg["key"]}, "issuetype": {"name": ticket["type"]},
+                  "summary": f'{prefix}: {ticket["summary"].strip()}',
+                  "description": adf.from_markdown(ticket["description"]),
+                  "parent": {"key": module["epic"]},
+                  "assignee": {"accountId": self.me()["accountId"]}}
+        if sprint is not None:
+            fields[cfg["sprintField"]] = sprint
+        return {"fields": fields}
+
+    @staticmethod
+    def _links(order):
+        """(blocker, ref of the blocked ticket) for every link of the plan, in the order they are sent."""
+        return [(blocker, t["ref"]) for t in order for blocker in t.get("blockedBy") or []]
+
+    @staticmethod
+    def _link_body(blocker, ref, keys):
+        # Blocks: the blocker is the inward issue, the blocked ticket the outward one.
+        return {"type": {"name": "Blocks"}, "inwardIssue": {"key": keys.get(blocker, blocker)},
+                "outwardIssue": {"key": keys[ref]}}
+
+    def _write_tickets(self, order, bodies, created, keys, written):
         """The writes of create_tickets. `written` collects a line for everything that may now exist in Jira."""
         def usable_key(result):
             if not (isinstance(result, dict) and isinstance(result.get("key"), str) and KEY_RE.fullmatch(result["key"])):
                 raise UnusableAnswer("POST", "/rest/api/3/issue", 200, "the answer holds no ticket key")
 
-        for t in order:
-            fields = {"project": {"key": cfg["key"]}, "issuetype": {"name": t["type"]},
-                      "summary": f'{prefix}: {t["summary"].strip()}',
-                      "description": adf.from_markdown(t["description"]),
-                      "parent": {"key": module["epic"]},
-                      "assignee": {"accountId": self.me()["accountId"]}}
-            if sprint is not None:
-                fields[cfg["sprintField"]] = sprint
-            result = self._send(written, fields["summary"], "/rest/api/3/issue", {"fields": fields}, usable_key)
+        for t, body in zip(order, bodies):
+            fields = body["fields"]
+            result = self._send(written, fields["summary"], "/rest/api/3/issue", body, usable_key)
             key = result.get("key") or f'<{t["ref"]}>'
             keys[t["ref"]] = key
             created.append((t["ref"], key))
@@ -323,14 +375,10 @@ class Jira:
                 written.append(f'{key}: {fields["summary"]}')
             self.out(f'{"would create" if self.dry_run else "created"} {key}: {fields["summary"]}')
 
-        for t in order:
-            for blocker in t.get("blockedBy") or []:
-                # Blocks: the blocker is the inward issue, the blocked ticket the outward one.
-                label = f'link: {keys.get(blocker, blocker)} blocks {keys[t["ref"]]}'
-                self._send(written, label, "/rest/api/3/issueLink",
-                           {"type": {"name": "Blocks"}, "inwardIssue": {"key": keys.get(blocker, blocker)},
-                            "outwardIssue": {"key": keys[t["ref"]]}})
-                written.append(label)
+        for blocker, ref in self._links(order):
+            label = f'link: {keys.get(blocker, blocker)} blocks {keys[ref]}'
+            self._send(written, label, "/rest/api/3/issueLink", self._link_body(blocker, ref, keys))
+            written.append(label)
         if not self.dry_run:
             self._check_links(order, keys)
 
@@ -362,7 +410,8 @@ class Jira:
     # ---------- move ----------
 
     def move(self, cfg, key, stage):
-        """Move one of the user's own tickets to the doing or review stage. -> the new status name."""
+        """Move one of the user's own tickets to the doing or review stage. -> the new status name, or None when it is
+        already there: it says so and sends nothing."""
         if stage not in MOVABLE_STAGES:
             raise Refused(f"only {' and '.join(MOVABLE_STAGES)} are allowed; "
                           f"{stage!r} stays with the user or the team lead")
@@ -371,15 +420,19 @@ class Jira:
         errors = []
         if f["project"]["key"] != cfg["key"]:
             errors.append(f'{key} is not in {cfg["key"]}')
-        if f["issuetype"].get("hierarchyLevel") == EPIC_LEVEL:
+        level = f["issuetype"].get("hierarchyLevel")
+        if level == EPIC_LEVEL:
             errors.append(f"{key} is an epic; epics are never moved")
+        elif level not in MOVABLE_LEVELS:
+            what = "has no hierarchy level in Jira" if level is None else f"is at hierarchy level {level!r}"
+            errors.append(f"{key} {what}; only standard tickets and sub-tasks are moved")
         if (f.get("assignee") or {}).get("accountId") != self.me()["accountId"]:
             errors.append(f"{key} is not assigned to you")
         if errors:
             raise Refused(errors)
         if f["status"]["name"].lower() == target.lower():
             self.out(f"{key} is already in {target}")
-            return target
+            return None
         transitions = self.client.request("GET", f"/rest/api/3/issue/{key}/transitions")["transitions"]
         match = next((t for t in transitions if t["to"]["name"].lower() == target.lower()), None)
         if match is None:

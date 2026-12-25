@@ -1,8 +1,16 @@
+import contextlib
+import copy
+import io
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+from adria_bt import commands, config
 from adria_bt.jira import Jira
 
-from .fake_jira import ME, FakeJira
+from .fake_jira import ME, PROJECT, FakeJira, _issue
 
 
 class SetupReads(unittest.TestCase):
@@ -78,3 +86,79 @@ class TicketsByKey(unittest.TestCase):
     def test_no_keys_sends_nothing(self):
         self.assertEqual(self.jira.tickets([]), [])
         self.assertEqual(self.fake.calls, [])
+
+
+class TicketMine(unittest.TestCase):
+    """`adria ticket mine` says on a ticket's line which of its blockers are still open."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        os.environ["ADRIA_BT_HOME"] = str(Path(tmp.name) / "home")
+        self.addCleanup(os.environ.pop, "ADRIA_BT_HOME")
+        self.fake = FakeJira()
+        self.fake.issues = {}
+        patcher = mock.patch.object(commands, "_jira", lambda dry_run=False: Jira(self.fake.client()))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def configure(self, **stages):
+        cfg = copy.deepcopy(PROJECT)
+        cfg["stages"].update(stages)
+        config.write_json(config.home() / "projects" / "DEMO.json", cfg)
+
+    def ticket(self, key, status="To Do", assignee=ME, blocked_by=(), blocks=()):
+        self.fake.issues[key] = _issue(status=status, assignee=assignee, summary=f"Demo-App: {key}")
+        self.fake.issues[key]["fields"]["issuelinks"] = (
+            [{"type": {"name": "Blocks"}, "inwardIssue": {"key": k}} for k in blocked_by]
+            + [{"type": {"name": "Blocks"}, "outwardIssue": {"key": k}} for k in blocks])
+
+    def lines(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(commands.main(["ticket", "mine"]), 0, out.getvalue())
+        return {line.split()[0]: line for line in out.getvalue().splitlines()[:-1]}
+
+    def test_an_open_blocker_is_named_on_the_line_of_the_ticket_it_blocks(self):
+        self.configure()
+        self.ticket("DEMO-12", blocks=["DEMO-13"])
+        self.ticket("DEMO-13", blocked_by=["DEMO-12"])
+        lines = self.lines()
+        self.assertEqual(lines["DEMO-13"],
+                         "DEMO-13     To Do         Story       Demo-App: DEMO-13  (blocked by DEMO-12)")
+        self.assertEqual(lines["DEMO-12"], "DEMO-12     To Do         Story       Demo-App: DEMO-12")
+        [(_, path, body)] = self.fake.calls
+        self.assertEqual(path, "/rest/api/3/search/jql")
+        self.assertIn("issuelinks", body["fields"])
+
+    def test_every_open_blocker_is_named_and_a_done_one_is_not(self):
+        self.configure()
+        self.ticket("DEMO-12", status="In Progress", assignee="acc-other")
+        self.ticket("DEMO-14", status="Validation", assignee="acc-other")
+        self.ticket("DEMO-15", status="Done")
+        self.ticket("DEMO-13", blocked_by=["DEMO-12", "DEMO-15", "DEMO-14"])
+        self.assertTrue(self.lines()["DEMO-13"].endswith("  (blocked by DEMO-12, DEMO-14)"))
+        self.ticket("DEMO-13", blocked_by=["DEMO-15"])
+        self.assertTrue(self.lines()["DEMO-13"].endswith("Demo-App: DEMO-13"))
+
+    def test_done_is_the_projects_done_stage_not_any_done_status(self):
+        self.fake.workflow.append({"name": "Cancelled", "statusCategory": {"key": "done"}})
+        self.ticket("DEMO-12", status="Cancelled")
+        self.ticket("DEMO-13", blocked_by=["DEMO-12"])
+        self.configure()
+        self.assertIn("(blocked by DEMO-12)", self.lines()["DEMO-13"])
+        self.configure(done="cancelled")
+        self.assertNotIn("blocked", self.lines()["DEMO-13"])
+
+    def test_without_a_project_config_the_status_category_decides(self):
+        self.ticket("DEMO-12", status="Validation", assignee="acc-other")
+        self.ticket("DEMO-14", status="Done")
+        self.ticket("DEMO-13", blocked_by=["DEMO-12", "DEMO-14"])
+        self.assertTrue(self.lines()["DEMO-13"].endswith("  (blocked by DEMO-12)"))
+
+    def test_a_link_that_gives_no_status_is_left_out_and_other_link_types_too(self):
+        self.ticket("DEMO-12")
+        self.ticket("DEMO-13", blocked_by=["DEMO-999"])   # not readable: the fake sends no status for it
+        self.fake.issues["DEMO-13"]["fields"]["issuelinks"].append(
+            {"type": {"name": "Relates"}, "inwardIssue": {"key": "DEMO-12"}})
+        self.assertNotIn("blocked", self.lines()["DEMO-13"])

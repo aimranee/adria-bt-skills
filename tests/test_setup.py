@@ -118,6 +118,18 @@ class SecondRun(SetupCase):
                          [BACKEND, FRONTEND, "bitbucket.org/acme/demo-admin"])
         self.assertIn("demo-admin.commit", report.render())
 
+    def test_what_was_stored_under_the_new_ssh_host_is_kept_and_rewritten(self):
+        self.run_setup("commit={key} / {summary}")
+        for name in ("repos.json", "projects/DEMO.json"):
+            path = self.home / name
+            path.write_text(path.read_text(encoding="utf-8").replace("bitbucket.org/", "ssh.bitbucket.org/"),
+                            encoding="utf-8")
+        self.assertEqual(S.context(".", self.git)["repos"][0]["commit"], "{key} / {summary}")
+        self.run_setup()
+        self.assertEqual(sorted(self.read("repos.json")), [BACKEND, FRONTEND])
+        self.assertEqual(self.read("repos.json")[BACKEND]["commit"], "{key} / {summary}")
+        self.assertEqual(self.read("projects", "DEMO.json")["modules"]["Demo-App"]["repos"], [BACKEND, FRONTEND])
+
     def test_a_profile_of_another_account_is_rebuilt(self):
         self.home.mkdir(parents=True)
         (self.home / "profile.json").write_text(json.dumps({"accountId": "acc-other", "displayName": "Other"}))
@@ -549,6 +561,255 @@ class AtomicWrites(SetupCase):
     def test_a_successful_run_leaves_no_temp_files(self):
         self.run_setup()
         self.assertEqual(list(self.home.rglob("*.tmp")), [])
+
+
+class ChangingProject(SetupCase):
+    def setUp(self):
+        super().setUp()
+        self.fake.add_ticket("OTHER-1", "An epic", kind="Epic", level=1, project="OTHER")
+        config.save_credentials("jira", "me@test", "not-a-real-token")
+        self.run_setup()
+
+    def move(self, *sets, **options):
+        return self.run_setup("project=OTHER", "epic=OTHER-1", "prefix=Other-App", *sets, **options)
+
+    def test_the_folder_belongs_to_exactly_one_module_after_its_project_changes(self):
+        self.move()
+        status = S.status(".", self.git, self.settings)
+        self.assertTrue(status.endswith("status: ready"), status)
+        cfg, module = config.resolve([BACKEND, FRONTEND], config.projects())
+        self.assertEqual((cfg["key"], module), ("OTHER", "Other-App"))
+
+    def test_a_module_left_without_a_repository_is_removed_and_nothing_else_is(self):
+        before = self.read("projects", "DEMO.json")
+        before["modules"]["Admin"] = {"titlePrefix": "Admin", "epic": "DEMO-1",
+                                      "repos": ["bitbucket.org/acme/demo-admin"]}
+        config.write_json(self.home / "projects" / "DEMO.json", before)
+        report = self.move()
+        del before["modules"]["Demo-App"]
+        self.assertEqual(self.read("projects", "DEMO.json"), before)
+        self.assertIn("project DEMO.modules.Demo-App = removed", report.render())
+
+    def test_only_the_repositories_of_this_folder_leave_the_old_module(self):
+        self.move(git=FakeGit(backend()))
+        self.assertEqual(self.read("projects", "DEMO.json")["modules"]["Demo-App"],
+                         {"titlePrefix": "Demo-App", "epic": "DEMO-1", "repos": [FRONTEND]})
+        self.assertEqual(config.resolve([BACKEND], config.projects())[0]["key"], "OTHER")
+        self.assertEqual(config.resolve([FRONTEND], config.projects())[0]["key"], "DEMO")
+
+    def test_an_unfinished_move_leaves_the_folder_where_it_was(self):
+        before = self.read("projects", "DEMO.json")
+        report = self.run_setup("project=OTHER")
+        self.assertTrue(report.choices)
+        self.assertEqual(self.read("projects", "DEMO.json"), before)
+        self.assertEqual(config.resolve([BACKEND, FRONTEND], config.projects())[0]["key"], "DEMO")
+
+    def test_a_dry_run_of_the_move_changes_nothing(self):
+        before = {f: (self.home / f).read_bytes() for f in self.files()}
+        self.move(dry_run=True)
+        self.assertEqual({f: (self.home / f).read_bytes() for f in self.files()}, before)
+
+    def test_a_failure_while_replacing_leaves_the_folder_where_it_was(self):
+        before = {f: (self.home / f).read_bytes() for f in self.files()}
+        real = os.replace
+
+        def replace(source, target):
+            if Path(target).name == "DEMO.json":  # the old project's file, replaced after the new one
+                raise OSError("locked")
+            return real(source, target)
+        with mock.patch.object(S.os, "replace", replace), self.assertRaises(OSError):
+            self.move()
+        self.assertEqual({f: (self.home / f).read_bytes() for f in self.files()}, before)
+
+
+class Fresh(SetupCase):
+    def fresh(self, *sets, dry_run=False, git=None):
+        return S.run(".", list(sets), self.connect, git or self.git, dry_run=dry_run, fresh=True)
+
+    def two_review_statuses(self):
+        self.fake.workflow = self.fake.workflow[:3] + [{"name": "Costing", "statusCategory": {"key": "indeterminate"}},
+                                                       self.fake.workflow[3]]
+
+    def test_a_settled_stage_is_a_choice_again(self):
+        self.two_review_statuses()
+        self.run_setup("stage.review=Costing")
+        again = self.run_setup(dry_run=True)
+        self.assertEqual(again.choices, [])
+        self.assertIn("project DEMO.stages.review = Costing", again.kept)
+        self.assertEqual(self.choices(self.fresh(dry_run=True)), {"stage.review": ["Validation", "Costing"]})
+
+    def two_epics_and_two_prefixes(self):
+        """The history splits evenly: DEMO-9 and 10 one way, DEMO-11 and 12 the other, DEMO-13 neither."""
+        self.fake.add_ticket("DEMO-2", "Second epic", kind="Epic", level=1)
+        for numbers, epic, prefix in (((9, 10), "DEMO-1", "Alpha"), ((11, 12), "DEMO-2", "Beta")):
+            for i in numbers:
+                self.fake.add_ticket(f"DEMO-{i}", f"{prefix}: t{i}", parent=epic)
+        self.fake.add_ticket("DEMO-13", "No prefix")
+
+    def test_a_settled_epic_and_prefix_are_choices_again(self):
+        self.two_epics_and_two_prefixes()
+        self.run_setup("epic=DEMO-1", "prefix=Alpha")
+        again = self.run_setup(dry_run=True)
+        self.assertEqual(again.choices, [])
+        self.assertIn("project DEMO.modules.Alpha.epic = DEMO-1", again.kept)
+        self.assertIn("project DEMO.modules.Alpha.titlePrefix = Alpha", again.kept)
+        choices = self.choices(self.fresh(dry_run=True))
+        self.assertCountEqual(choices["epic"], ["DEMO-1", "DEMO-2"])
+        self.assertCountEqual(choices["prefix"], ["Alpha", "Beta"])
+
+    def store(self, project="DEMO", **values):
+        cfg = self.read("projects", f"{project}.json") | values
+        config.write_json(self.home / "projects" / f"{project}.json", cfg)
+
+    def test_project_values_are_detected_again_and_compared_with_the_stored_ones(self):
+        self.run_setup()
+        detected = self.read("projects", "DEMO.json")
+        self.store(language="fr", ticketTypes=["Task"], sprintField="customfield_9",
+                   stages=detected["stages"] | {"review": "Old status"})
+        report = self.fresh()
+        self.assertEqual(self.read("projects", "DEMO.json"), detected)
+        for line in ("project DEMO.language = en", "project DEMO.ticketTypes = Story, Bug",
+                     "project DEMO.sprintField = customfield_1", "project DEMO.stages.review = Validation"):
+            self.assertIn(line, report.set)
+        for line in ("project DEMO.stages.doing = In Progress", "project DEMO.modules.Demo-App.epic = DEMO-1"):
+            self.assertIn(line, report.kept)
+
+    def test_a_stored_value_that_is_no_longer_detected_is_removed_and_said_so(self):
+        self.run_setup()
+        self.store(stages=self.read("projects", "DEMO.json")["stages"] | {"blocked": "Blocked"})
+        self.fake.sprints, self.fake.my_titles = [], []
+        report = self.fresh()
+        stored = self.read("projects", "DEMO.json")
+        self.assertNotIn("sprintField", stored)
+        self.assertNotIn("language", stored)
+        self.assertNotIn("blocked", stored["stages"])
+        for line in ("project DEMO.sprints = not used: no open sprint now",
+                     "project DEMO.language = not set: the recent ticket titles give no clear signal",
+                     "project DEMO.stages.blocked = not set"):
+            self.assertIn(line, report.set)
+        again = self.fresh()
+        self.assertIn("project DEMO.sprints = not used: no open sprint now", again.kept, "nothing changes any more")
+        self.assertFalse([line for line in again.set if line.startswith("project ")], again.set)
+
+    def test_a_failed_read_does_not_remove_the_stored_language(self):
+        self.run_setup()
+        self.fake.intercept = lambda method, path, body: (
+            (500, b"{}") if body and "ORDER BY created" in body.get("jql", "") else None)
+        report = self.fresh()
+        self.assertEqual(self.read("projects", "DEMO.json")["language"], "en")
+        self.assertIn("project DEMO.language = en", report.kept)
+        self.assertTrue(any("guess the language" in w for w in report.warnings), report.warnings)
+
+    def test_templates_are_detected_again_from_the_history(self):
+        self.run_setup("commit:demo-backend={key} - {summary}")
+        report = self.fresh()
+        self.assertEqual(self.read("repos.json")[BACKEND]["commit"], "{key}: {summary}")
+        self.assertIn("repos.demo-backend.commit = {key}: {summary}", report.set)
+        self.assertIn("repos.demo-backend.branch = {type}/{key}-{summary}", report.kept)
+
+    def test_templates_the_history_cannot_give_are_choices_again(self):
+        git = FakeGit(backend(subjects=["wip"], branches=["develop"]))
+        self.run_setup("project=DEMO", "epic=DEMO-1", "prefix=Demo-App", "commit={key}: {summary}",
+                       "branch={type}/{key}", git=git)
+        self.assertEqual(self.run_setup(dry_run=True, git=git).choices, [])
+        self.assertEqual([c.key for c in self.fresh(dry_run=True, git=git).choices],
+                         ["project", "epic", "prefix", "commit", "branch"])
+
+    def snapshot(self):
+        return {f: (self.home / f).read_bytes() for f in self.files()}
+
+    def test_an_unfinished_fresh_run_writes_nothing_and_leaves_the_folder_usable(self):
+        config.save_credentials("jira", "me@test", "not-a-real-token")
+        self.two_epics_and_two_prefixes()
+        self.run_setup("epic=DEMO-1", "prefix=Alpha", "commit:demo-backend={key} - {summary}")
+        self.store(language="fr")
+        before, settings = self.snapshot(), self.settings.read_bytes()
+        report = self.fresh("prefix=Alpha", "detail=light")   # only the epic is left open
+        self.assertEqual([c.key for c in report.choices], ["epic"])
+        self.assertEqual((self.snapshot(), self.settings.read_bytes()), (before, settings))
+        self.assertIn("nothing is written: a fresh run saves only when no choice is left; "
+                      "run it again with --fresh and every --set together", report.warnings)
+        self.assertTrue(S.status(".", self.git, self.settings).endswith("status: ready"))
+
+    def test_a_fresh_dry_run_changes_no_file(self):
+        self.run_setup()
+        self.store(language="fr", ticketTypes=["Task"])
+        before, settings = self.snapshot(), self.settings.read_bytes()
+        report = self.fresh(dry_run=True)
+        self.assertEqual(report.choices, [], report.render())
+        self.assertIn("project DEMO.language = en", report.set)
+        self.assertEqual((self.snapshot(), self.settings.read_bytes()), (before, settings))
+
+    def test_other_modules_projects_and_repositories_are_left_alone(self):
+        self.run_setup()
+        self.fake.add_ticket("DEMO-2", "Admin epic", kind="Epic", level=1)
+        for i in (30, 31):
+            self.fake.add_ticket(f"DEMO-{i}", f"Admin: t{i}", parent="DEMO-2")
+        admin = "bitbucket.org/acme/demo-admin"
+        third = backend(subjects=["DEMO-30: a", "DEMO-31: b"], branches=["feature/DEMO-30-a"])
+        third.remote = admin
+        self.run_setup(git=FakeGit(third))
+        other = {"key": "OTHER", "stages": self.read("projects", "DEMO.json")["stages"], "ticketTypes": ["Story"]}
+        config.write_json(self.home / "projects" / "OTHER.json", other)
+        module = self.read("projects", "DEMO.json")["modules"]["Admin"]
+        templates, other_bytes = self.read("repos.json")[admin], (self.home / "projects" / "OTHER.json").read_bytes()
+
+        self.fresh("prefix=Renamed", "commit={key} - {summary}")
+
+        modules = self.read("projects", "DEMO.json")["modules"]
+        self.assertEqual(modules["Demo-App"]["titlePrefix"], "Renamed", "the module keeps its name")
+        self.assertEqual((sorted(modules), modules["Admin"]), (["Admin", "Demo-App"], module))
+        self.assertEqual(self.read("repos.json")[admin], templates)
+        self.assertEqual((self.home / "projects" / "OTHER.json").read_bytes(), other_bytes)
+
+    def test_credentials_and_preferences_are_left_alone(self):
+        config.save_credentials("jira", "me@test", "not-a-real-token")
+        self.run_setup("language=fr", "detail=light")
+        credentials = (self.home / "credentials.json").read_bytes()
+        profile = self.read("profile.json")
+        report = self.fresh()
+        self.assertEqual((self.home / "credentials.json").read_bytes(), credentials)
+        self.assertEqual(self.read("profile.json"), profile)
+        self.assertIn("profile.detail = light", report.kept)
+
+    def test_set_overrides_what_is_detected(self):
+        self.two_review_statuses()
+        self.run_setup("stage.review=Validation")
+        self.fake.add_ticket("DEMO-2", "An epic", kind="Epic", level=1)
+        report = self.fresh("epic=DEMO-2", "prefix=Other", "stage.review=costing", "detail=light")
+        cfg = self.read("projects", "DEMO.json")
+        self.assertEqual((cfg["modules"]["Demo-App"]["epic"], cfg["stages"]["review"]), ("DEMO-2", "Costing"))
+        self.assertEqual(self.read("profile.json")["ticketDetail"], "light")
+        self.assertIn("project DEMO.modules.Demo-App.epic = DEMO-2", report.set)
+
+    def test_a_refused_set_writes_nothing(self):
+        self.run_setup()
+        self.store(language="fr")
+        before = self.snapshot()
+        for bad in ("colour=red", "epic=DEMO-404", "stage.review=Done", "commit:nope={key}", "project=NOPE"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(config.ConfigError):
+                    self.fresh(bad)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_a_repository_of_the_module_that_is_not_in_the_folder_stays_in_it(self):
+        self.run_setup()
+        self.fresh(git=FakeGit(backend()))
+        self.assertEqual(self.read("projects", "DEMO.json")["modules"]["Demo-App"]["repos"], [BACKEND, FRONTEND])
+        self.assertEqual(self.read("repos.json")[FRONTEND]["commit"], "({key}) Demo-App : {summary}")
+
+    def test_a_folder_detected_in_another_project_moves_there(self):
+        self.run_setup()
+        self.fake.add_ticket("OTHER-1", "An epic", kind="Epic", level=1, project="OTHER")
+        for i in (7, 8):
+            self.fake.add_ticket(f"OTHER-{i}", f"Other-App: t{i}", parent="OTHER-1", project="OTHER")
+        git = FakeGit(backend(subjects=["OTHER-7: a", "OTHER-8: b"], branches=["feature/OTHER-7-a"]),
+                      frontend(subjects=["OTHER-7: a"], branches=["feature/OTHER-7-a"]))
+        report = self.fresh(git=git)
+        self.assertEqual(report.choices, [], report.render())
+        cfg, module = config.resolve([BACKEND, FRONTEND], config.projects())
+        self.assertEqual((cfg["key"], module), ("OTHER", "Other-App"))
+        self.assertEqual(self.read("projects", "DEMO.json")["modules"], {})
 
 
 BACKEND_WITH_GHOST = ["DEMO-999: a ghost", "DEMO-12: Say when it locked", "DEMO-11: b", "DEMO-10: c"]

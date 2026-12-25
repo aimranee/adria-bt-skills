@@ -87,7 +87,8 @@ class FakeJira:
             if self.reject_token:
                 return 401, b'{"message": "Unauthorized"}'
             return self._ok({"accountId": ME, "displayName": "Me"})
-        if bare == "/rest/api/3/project/DEMO":
+        m = re.fullmatch(r"/rest/api/3/project/([A-Z]+)", bare)
+        if m and m.group(1) in self.projects:
             return self._ok({"issueTypes": [{"name": "Story", "hierarchyLevel": 0}, {"name": "Bug", "hierarchyLevel": 0},
                                             {"name": "Epic", "hierarchyLevel": 1}, {"name": "Sub-task", "hierarchyLevel": -1}]})
         if bare == "/rest/api/3/search/jql":
@@ -142,9 +143,30 @@ class FakeJira:
         if parent:
             p = self.issues[parent]["fields"]
             f["parent"] = {"key": parent, "fields": {"summary": p["summary"], "issuetype": p["issuetype"]}}
+        f["issuelinks"] = [self._linked(link) for link in f.get("issuelinks", [])]
         return {"key": key, "fields": f}
 
+    def _linked(self, link):
+        """A link as Jira returns it: the issue at the other end comes with its status and the status's category."""
+        link = dict(link)
+        for end in ("inwardIssue", "outwardIssue"):
+            if end in link and link[end]["key"] in self.issues:
+                status = self.issues[link[end]["key"]]["fields"]["status"]["name"]
+                link[end] = {**link[end], "fields": {"status": {"name": status,
+                                                                "statusCategory": {"key": self._category(status)}}}}
+        return link
+
+    def _category(self, status):
+        return next((s["statusCategory"]["key"] for s in self.workflow if s["name"] == status), None)
+
     def _search(self, jql, limit):
+        if "statusCategory != Done ORDER BY updated" in jql:   # ticket mine
+            scope = re.match(r"project = (\S+) AND ", jql)
+            mine = [k for k, v in self.issues.items()
+                    if (v["fields"]["assignee"] or {}).get("accountId") == ME
+                    and self._category(v["fields"]["status"]["name"]) != "done"
+                    and (not scope or k.startswith(f"{scope.group(1)}-"))]
+            return self._ok({"issues": [self._shown(k) for k in mine[:limit]]})
         keys = re.search(r"key in \(([^)]*)\)", jql)
         if keys:
             wanted = [k.strip() for k in keys.group(1).split(",")]

@@ -60,6 +60,29 @@ class Repositories(unittest.TestCase):
     def test_branches_include_local_ones(self):
         self.assertIn("feature/DEMO-1-first", Git().repositories(self.group / "back")[0].branches)
 
+    def test_the_checked_out_branch(self):
+        self.assertEqual(Git().current_branch(self.group / "back"), "main")
+        self.assertEqual(Git().current_branch(self.bare_root / "bare"), "main", "no commit yet")
+
+    def test_branches_and_the_default_branch_from_local_refs(self):
+        back = self.group / "back"
+        self.assertTrue(Git().has_branch(back, "main"))
+        self.assertFalse(Git().has_branch(back, "develop"))
+        self.assertIsNone(Git().default_branch(back))
+        self.assertIsNone(Git().ahead_behind(back, "main"), "not on the remote")
+
+    def test_the_remote_side_is_read_from_what_was_last_fetched(self):
+        root = Path(self.tmp.name) / "synced"
+        make_repo(root, "https://bitbucket.org/acme/demo-sync.git", ["DEMO-1: one", "DEMO-2: two", "DEMO-3: three"])
+        git(root, "update-ref", "refs/remotes/origin/develop", "main~1")
+        git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        git(root, "branch", "develop", "main~2")
+        self.assertTrue(Git().has_branch(root, "develop"))
+        self.assertEqual(Git().default_branch(root), "develop")
+        self.assertEqual(Git().ahead_behind(root, "develop"), (0, 1))
+        git(root, "update-ref", "refs/heads/develop", "main")
+        self.assertEqual(Git().ahead_behind(root, "develop"), (1, 0))
+
     def test_no_repository_at_all(self):
         self.assertEqual(Git().repositories(self.empty), [])
         self.assertEqual(Git().repositories(self.empty / "missing"), [])

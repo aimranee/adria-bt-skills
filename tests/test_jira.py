@@ -118,6 +118,18 @@ class CreateTickets(unittest.TestCase):
         self.refused(plan(ticket("a")), "expected one active sprint")
 
 
+class CreateUnderAnotherProjectsEpic(unittest.TestCase):
+    def test_an_epic_of_another_project_is_refused_and_nothing_is_sent(self):
+        fake = FakeJira()
+        fake.add_ticket("OTHER-1", "An epic elsewhere", project="OTHER", kind="Epic", level=1)
+        cfg = copy.deepcopy(PROJECT)
+        cfg["modules"]["Demo-App"]["epic"] = "OTHER-1"
+        with self.assertRaises(Refused) as ctx:
+            Jira(fake.client(), out=lambda line: None).create_tickets(cfg, plan(ticket("a")))
+        self.assertEqual(ctx.exception.reasons, ["OTHER-1 is not an epic of DEMO"])
+        self.assertEqual(fake.writes, [])
+
+
 class Move(unittest.TestCase):
     def setUp(self):
         self.fake = FakeJira()
@@ -136,7 +148,7 @@ class Move(unittest.TestCase):
 
     def test_already_there_writes_nothing(self):
         self.fake.issues["DEMO-5"]["fields"]["status"]["name"] = "In Progress"
-        self.assertEqual(self.jira.move(PROJECT, "DEMO-5", "doing"), "In Progress")
+        self.assertIsNone(self.jira.move(PROJECT, "DEMO-5", "doing"), "no move was made")
         self.assertEqual(self.fake.writes, [])
 
     def test_dry_run_writes_nothing(self):
@@ -152,6 +164,16 @@ class Move(unittest.TestCase):
     def test_refuses_someone_elses_ticket_and_epics(self):
         self.refused("DEMO-6", "doing", "not assigned to you")
         self.refused("DEMO-1", "doing", "epics are never moved")
+
+    def test_only_a_standard_ticket_or_a_sub_task_is_moved(self):
+        kind = self.fake.issues["DEMO-5"]["fields"]["issuetype"]
+        for level in (2, None, "0"):
+            kind["hierarchyLevel"] = level
+            self.refused("DEMO-5", "doing", "only standard tickets and sub-tasks are moved")
+        del kind["hierarchyLevel"]
+        self.refused("DEMO-5", "doing", "only standard tickets and sub-tasks are moved")
+        kind["hierarchyLevel"] = -1
+        self.assertEqual(self.jira.move(PROJECT, "DEMO-5", "doing"), "In Progress")
 
     def test_nothing_moves_to_done_even_when_a_hand_edited_project_file_maps_a_stage_to_it(self):
         for stage in ("doing", "review"):
@@ -208,7 +230,7 @@ class Move(unittest.TestCase):
 
     def test_a_transition_with_no_answer_or_an_unusable_one_is_unknown(self):
         for answer in (OSError("timed out"), (204, b"garbage"), (200, b"["), (500, b"{}"), (502, b"bad gateway"),
-                       (504, b"")):
+                       (504, b""), (302, b""), (307, b"")):
             self.fake = FakeJira()
             self.jira = Jira(self.fake.client(), out=lambda _: None)
             self.fake.intercept = nth("/transitions", 0, answer)

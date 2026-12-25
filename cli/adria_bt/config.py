@@ -13,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 STAGES = ("todo", "doing", "review", "done")
+# A Bitbucket Cloud host, then the path. A port is digits followed by two path segments; in the scp form
+# `host:123/repo` the digits are a workspace.
+BITBUCKET_HOST_RE = re.compile(r"(?:(?:ssh|altssh)\.)?bitbucket\.org(?::\d+(?=/[^/]+/[^/]))?[:/]+(.+)", re.I)
 
 
 class ConfigError(Exception):
@@ -113,11 +116,16 @@ def project(key):
 # ---------- folder -> module ----------
 
 def normalize_remote(url):
-    """https://user@host/a/b.git, git@host:a/b.git and ssh://git@host/a/b all become host/a/b."""
+    """https://user@host/a/b.git, git@host:a/b.git and ssh://git@host/a/b all become host/a/b.
+    Every host Bitbucket Cloud answers on (ssh.bitbucket.org, altssh.bitbucket.org:443) becomes bitbucket.org."""
     url = url.strip()
-    url = re.sub(r"^[a-z+]+://", "", url)
-    url = re.sub(r"^[^@/]+@", "", url)
-    url = url.replace(":", "/", 1) if re.match(r"^[^/]+:[^/0-9]", url) else url
+    url = re.sub(r"^[a-z+]+://", "", url, flags=re.I)
+    url = re.sub(r"^[^/]*@", "", url)   # up to the last @ before the path: no part of a credential may survive
+    bitbucket = BITBUCKET_HOST_RE.match(url.rstrip("/"))
+    if bitbucket:
+        url = f"bitbucket.org/{bitbucket.group(1)}"
+    elif re.match(r"^[^/]+:[^/0-9]", url):
+        url = url.replace(":", "/", 1)
     return re.sub(r"\.git$", "", url.rstrip("/")).lower()
 
 

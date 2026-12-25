@@ -1,6 +1,7 @@
 """`adria ticket create` through main(): what is printed and which exit code, for refusals, partial writes and dry runs."""
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -16,6 +17,12 @@ from .fake_jira import PROJECT, FakeJira
 from .test_jira import nth, plan, ticket
 
 
+NO_DRY_RUN = ("no create without a dry run: run it with --dry-run, show it to the user, "
+              "then pass the fingerprint it prints as --approved <fingerprint>")
+PLAN_CHANGED = ("the plan file changed since the dry run: run the dry run again, show it to the user, "
+                "then pass the fingerprint it prints as --approved <fingerprint>")
+
+
 class TicketCreateCommand(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -28,13 +35,32 @@ class TicketCreateCommand(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def run_create(self, the_plan, *flags):
+    def write_plan(self, the_plan):
         path = Path(self.tmp.name) / "plan.json"
         path.write_text(json.dumps(the_plan), encoding="utf-8")
+        return path
+
+    def run_main(self, *argv):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = commands.main(["ticket", "create", str(path), *flags])
+            code = commands.main(list(argv))
         return code, out.getvalue()
+
+    def run_create(self, the_plan, *flags):
+        return self.run_main("ticket", "create", str(self.write_plan(the_plan)), *flags)
+
+    def create(self, the_plan):
+        """The real create, approved with what its dry run printed. A plan the dry run refuses is approved for its
+        file alone, so that the real run is refused for the plan's own reason."""
+        path = self.write_plan(the_plan)
+        code, out = self.run_main("ticket", "create", str(path), "--dry-run")
+        shown = self.fingerprint(out) if code == 0 else commands.plan_fingerprint(path.read_bytes())[:8]
+        return self.run_main("ticket", "create", str(path), "--approved", shown)
+
+    def fingerprint(self, out):
+        lines = [line for line in out.splitlines() if line.startswith("plan: ")]
+        self.assertEqual(len(lines), 1, out)
+        return lines[0].removeprefix("plan: ")
 
     def test_a_dry_run_prints_the_sprint_by_name_first_and_writes_nothing(self):
         code, out = self.run_create(plan(ticket("ui", ["api"]), ticket("api")), "--dry-run")
@@ -44,20 +70,20 @@ class TicketCreateCommand(unittest.TestCase):
         self.assertEqual(self.fake.writes, [])
 
     def test_a_real_run_prints_the_sprint_before_the_created_lines(self):
-        code, out = self.run_create(plan(ticket("a")))
+        code, out = self.create(plan(ticket("a")))
         lines = out.splitlines()
         self.assertEqual((code, lines[0]), (0, "sprint: Sprint 7 (7)"))
         self.assertTrue(lines[1].startswith("created DEMO-100: "))
         self.assertEqual(lines[-1], "created: DEMO-100")
 
     def test_a_refused_plan_still_exits_2_and_says_nothing_was_written(self):
-        code, out = self.run_create(plan())
+        code, out = self.create(plan())
         self.assertEqual(code, 2)
         self.assertIn("REFUSED, nothing written", out)
 
     def test_a_ticket_refused_with_a_4xx_after_a_created_one_exits_4_without_an_unknown_line(self):
         self.fake.creates_allowed = 1
-        code, out = self.run_create(plan(ticket("a"), ticket("b")))
+        code, out = self.create(plan(ticket("a"), ticket("b")))
         self.assertEqual(code, 4)
         self.assertIn("PARTIAL, some changes were written:", out)
         self.assertIn("  DEMO-100: Demo-App: Do a", out)
@@ -68,7 +94,7 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_a_ticket_answered_with_a_5xx_after_a_created_one_exits_4_with_an_unknown_line(self):
         self.fake.creates_allowed, self.fake.fail_status = 1, 502
-        code, out = self.run_create(plan(ticket("a"), ticket("b")))
+        code, out = self.create(plan(ticket("a"), ticket("b")))
         self.assertEqual(code, 4)
         self.assertIn("  DEMO-100: Demo-App: Do a", out)
         self.assertIn("  sent, outcome unknown: Demo-App: Do b", out)
@@ -76,7 +102,7 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_a_link_refused_with_a_4xx_exits_4_and_lists_tickets_only(self):
         self.fake.links_fail = True
-        code, out = self.run_create(plan(ticket("ui", ["api"]), ticket("api")))
+        code, out = self.create(plan(ticket("ui", ["api"]), ticket("api")))
         self.assertEqual(code, 4)
         self.assertIn("DEMO-100: Demo-App: Do api", out)
         self.assertIn("DEMO-101: Demo-App: Do ui", out)
@@ -85,13 +111,13 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_a_link_answered_with_a_5xx_exits_4_with_an_unknown_line(self):
         self.fake.links_fail, self.fake.fail_status = True, 504
-        code, out = self.run_create(plan(ticket("ui", ["api"]), ticket("api")))
+        code, out = self.create(plan(ticket("ui", ["api"]), ticket("api")))
         self.assertEqual(code, 4)
         self.assertIn("  sent, outcome unknown: link: DEMO-100 blocks DEMO-101", out)
 
     def test_a_missing_link_afterwards_exits_4_and_lists_tickets_and_links(self):
         self.fake.links_dropped = True
-        code, out = self.run_create(plan(ticket("ui", ["api"]), ticket("api")))
+        code, out = self.create(plan(ticket("ui", ["api"]), ticket("api")))
         self.assertEqual(code, 4)
         self.assertIn("DEMO-100: Demo-App: Do api", out)
         self.assertIn("link: DEMO-100 blocks DEMO-101", out)
@@ -100,13 +126,13 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_a_4xx_on_the_first_write_is_a_plain_error_exit_3(self):
         self.fake.creates_allowed = 0
-        code, out = self.run_create(plan(ticket("a")))
+        code, out = self.create(plan(ticket("a")))
         self.assertEqual(code, 3)
         self.assertNotIn("PARTIAL", out)
 
     def test_a_5xx_on_the_first_write_is_unknown_exit_4(self):
         self.fake.creates_allowed, self.fake.fail_status = 0, 504
-        code, out = self.run_create(plan(ticket("a")))
+        code, out = self.create(plan(ticket("a")))
         self.assertEqual(code, 4)
         self.assertIn("  sent, outcome unknown: Demo-App: Do a", out)
         self.assertNotIn("error:", out)
@@ -115,7 +141,7 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_a_create_with_an_unknown_outcome_reports_it_and_exits_4(self):
         self.fake.intercept = nth("/rest/api/3/issue", 1, OSError("timed out"))
-        code, out = self.run_create(plan(ticket("a"), ticket("b")))
+        code, out = self.create(plan(ticket("a"), ticket("b")))
         self.assertEqual(code, 4)
         self.assertEqual(out.splitlines()[1:], [
             "created DEMO-100: Demo-App: Do a",
@@ -126,7 +152,7 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_a_create_answered_with_an_error_after_one_was_made_reports_only_that_one(self):
         self.fake.intercept = nth("/rest/api/3/issue", 1, (400, b"bad"))
-        code, out = self.run_create(plan(ticket("a"), ticket("b")))
+        code, out = self.create(plan(ticket("a"), ticket("b")))
         self.assertEqual(code, 4)
         self.assertEqual(out.splitlines()[2:], [
             "PARTIAL, some changes were written:",
@@ -135,18 +161,131 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_a_create_answered_with_an_error_and_nothing_else_written_is_a_plain_error(self):
         self.fake.intercept = nth("/rest/api/3/issue", 0, (400, b"bad"))
-        code, out = self.run_create(plan(ticket("a")))
+        code, out = self.create(plan(ticket("a")))
         self.assertEqual(code, 3)
         self.assertTrue(out.splitlines()[-1].startswith("error: POST /rest/api/3/issue -> HTTP 400"))
         self.assertNotIn("PARTIAL", out)
 
     def test_a_create_with_no_answer_at_all_is_unknown_not_nothing_written(self):
         self.fake.intercept = nth("/rest/api/3/issue", 0, OSError("timed out"))
-        code, out = self.run_create(plan(ticket("a")))
+        code, out = self.create(plan(ticket("a")))
         self.assertEqual(code, 4)
         self.assertIn("  sent, outcome unknown: Demo-App: Do a", out)
         self.assertNotIn("nothing written", out)
         self.assertNotIn("error:", out)
+
+    # ---- only the plan that was dry-run is created ----
+
+    def test_a_dry_run_prints_a_fingerprint_that_starts_from_the_plan_files_bytes(self):
+        path = self.write_plan(plan(ticket("a")))
+        code, out = self.run_main("ticket", "create", str(path), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertRegex(self.fingerprint(out), r"^[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{8}$")
+        self.assertEqual(self.fingerprint(out)[:8], hashlib.sha256(path.read_bytes()).hexdigest()[:8])
+        self.assertEqual(out.splitlines()[-2:], [f"plan: {self.fingerprint(out)}", "dry run OK, nothing written"])
+
+    def test_the_same_file_gives_the_same_fingerprint_and_a_changed_byte_another(self):
+        path = self.write_plan(plan(ticket("a")))
+        argv = ("ticket", "create", str(path), "--dry-run")
+        first = self.fingerprint(self.run_main(*argv)[1])
+        self.assertEqual(self.fingerprint(self.run_main(*argv)[1]), first)
+        path.write_bytes(path.read_bytes() + b" ")
+        self.assertNotEqual(self.fingerprint(self.run_main(*argv)[1]), first)
+
+    def test_a_refused_dry_run_prints_no_fingerprint(self):
+        code, out = self.run_create(plan(), "--dry-run")
+        self.assertEqual(code, 2)
+        self.assertNotIn("plan: ", out)
+
+    def test_the_fingerprint_of_the_dry_run_creates_what_it_showed(self):
+        path = self.write_plan(plan(ticket("ui", ["api"]), ticket("api")))
+        shown = self.fingerprint(self.run_main("ticket", "create", str(path), "--dry-run")[1])
+        code, out = self.run_main("ticket", "create", str(path), "--approved", shown)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[-1], "created: DEMO-100, DEMO-101")
+        self.assertEqual([path_ for _, path_, _ in self.fake.writes],
+                         ["/rest/api/3/issue", "/rest/api/3/issue", "/rest/api/3/issueLink"])
+        self.assertNotIn("plan: ", out)
+
+    def assert_refused_before_any_request(self, code, out, reason):
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.splitlines(), ["REFUSED, nothing written:", f"  {reason}"])
+        self.assertEqual((self.fake.writes, self.fake.calls), ([], []))
+
+    def test_a_create_without_a_fingerprint_is_refused(self):
+        code, out = self.run_create(plan(ticket("a")))
+        self.assert_refused_before_any_request(code, out, NO_DRY_RUN)
+
+    def test_a_create_with_a_wrong_fingerprint_is_refused(self):
+        for wrong in ("000000000000", ""):
+            code, out = self.run_create(plan(ticket("a")), "--approved", wrong)
+            self.assert_refused_before_any_request(code, out, PLAN_CHANGED)
+
+    def test_a_plan_edited_between_the_dry_run_and_the_create_is_refused(self):
+        path = self.write_plan(plan(ticket("a")))
+        shown = self.fingerprint(self.run_main("ticket", "create", str(path), "--dry-run")[1])
+        self.write_plan(plan(ticket("b")))
+        self.fake.calls.clear()
+        code, out = self.run_main("ticket", "create", str(path), "--approved", shown)
+        self.assert_refused_before_any_request(code, out, PLAN_CHANGED)
+
+    # ---- and only as the dry run showed it: the configuration and the sprint are part of the fingerprint ----
+
+    def changed_between_the_runs(self, change, the_plan=None):
+        """Dry run, `change()`, then the create approved with the dry run's fingerprint. -> (code, output)."""
+        path = self.write_plan(the_plan or plan(ticket("ui", ["api", "DEMO-5"]), ticket("api")))
+        shown = self.fingerprint(self.run_main("ticket", "create", str(path), "--dry-run")[1])
+        change()
+        return self.run_main("ticket", "create", str(path), "--approved", shown)
+
+    def reconfigure(self, **module):
+        cfg = copy.deepcopy(PROJECT)
+        cfg["modules"]["Demo-App"].update(module)
+        config.write_json(config.home() / "projects" / "DEMO.json", cfg)
+
+    def next_sprint(self):
+        self.fake.sprints = [{"id": 8, "name": "Sprint 8", "state": "active"}]
+
+    def assert_refused_with_nothing_written(self, code, out, start):
+        self.assertEqual(code, 2, out)
+        self.assertEqual(out.splitlines()[0], "REFUSED, nothing written:")
+        self.assertEqual(len(out.splitlines()), 2, out)
+        self.assertTrue(out.splitlines()[1].startswith(f"  {start}"), out)
+        self.assertIn("run the dry run again", out)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_an_epic_or_prefix_changed_after_the_dry_run_is_refused(self):
+        self.fake.add_ticket("DEMO-2", "Another epic", kind="Epic", level=1)
+        for change, now in (({"epic": "DEMO-2"}, 'epic DEMO-2, titles "Demo-App: "'),
+                            ({"titlePrefix": "Elsewhere"}, 'epic DEMO-1, titles "Elsewhere: "')):
+            self.reconfigure()
+            code, out = self.changed_between_the_runs(lambda: self.reconfigure(**change))
+            self.assert_refused_with_nothing_written(
+                code, out, f"the configuration changed since the dry run (it now gives project DEMO, {now}): ")
+
+    def test_another_active_sprint_after_the_dry_run_is_refused(self):
+        code, out = self.changed_between_the_runs(self.next_sprint)
+        self.assert_refused_with_nothing_written(
+            code, out, "the sprint changed since the dry run (it is now Sprint 8 (8)): ")
+
+    def test_both_changes_are_both_named(self):
+        def change():
+            self.reconfigure(titlePrefix="Elsewhere")
+            self.next_sprint()
+        code, out = self.changed_between_the_runs(change)
+        self.assert_refused_with_nothing_written(code, out, "the configuration and the sprint changed since the dry run")
+
+    def test_a_pinned_sprint_does_not_follow_the_active_one(self):
+        code, out = self.changed_between_the_runs(self.next_sprint, plan(ticket("a"), sprint=7))
+        self.assertEqual(code, 0, out)
+
+    def test_dry_run_and_approved_together_is_a_usage_error(self):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(err):
+            self.run_create(plan(ticket("a")), "--dry-run", "--approved", "000000000000")
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("not allowed with", err.getvalue())
+        self.assertEqual(self.fake.calls, [])
 
     # ---- ticket move ----
 
@@ -155,6 +294,18 @@ class TicketCreateCommand(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = commands.main(["ticket", "move", *argv])
         return code, out.getvalue()
+
+    def test_a_ticket_already_in_the_stage_says_only_that_and_writes_nothing(self):
+        self.fake.issues["DEMO-5"]["fields"]["status"]["name"] = "In Progress"
+        for argv in (["DEMO-5", "doing", "--dry-run"], ["DEMO-5", "doing"]):
+            self.assertEqual(self.run_move(*argv), (0, "DEMO-5 is already in In Progress\n"), argv)
+        self.assertEqual(self.fake.writes, [])
+        self.assertFalse([p for _, p, _ in self.fake.calls if p.endswith("/transitions")])
+
+    def test_a_move_still_ends_with_what_it_did_or_would_do(self):
+        code, out = self.run_move("DEMO-5", "doing", "--dry-run")
+        self.assertEqual((code, out.splitlines()[-1]), (0, "dry run OK, DEMO-5 would move to In Progress"))
+        self.assertEqual(self.run_move("DEMO-5", "doing"), (0, "DEMO-5 is in In Progress\n"))
 
     def test_a_move_that_did_not_take_is_partial_with_exit_4(self):
         self.fake.keep_transitions = True
@@ -196,7 +347,7 @@ class TicketCreateCommand(unittest.TestCase):
     def test_a_malformed_plan_file_is_refused_with_exit_2_not_a_traceback(self):
         for bad in ([], "plan", 3, None, {"module": ["x"], "tickets": []}, {"module": "Demo-App", "tickets": "t"},
                     plan(ticket("a", ["t1"]) | {"blockedBy": "t1"})):
-            code, out = self.run_create(bad)
+            code, out = self.create(bad)
             self.assertEqual(code, 2, bad)
             self.assertIn("REFUSED, nothing written", out)
         self.assertEqual(self.fake.writes, [])
@@ -231,6 +382,9 @@ class TicketCreateCommand(unittest.TestCase):
         self.assertTrue(text.startswith("error: Jira rejected the stored token (HTTP 401)"), text)
         self.assertIn("adria auth open jira", text)
         self.assertIn("adria auth set jira --from-clipboard", text)
+        self.assertIn("the email is the one you sign in to Jira with", text)
+        self.assertIn('made with "Create API token", not "with scopes"', text)
+        self.assertEqual(len(text.strip().splitlines()), 1)
 
     def test_other_http_errors_are_not_reported_as_a_rejected_token(self):
         self.fake.intercept = nth("/myself", 0, (403, b"no"), method="GET")

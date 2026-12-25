@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {"type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/adria\" hook session || exit 0", "timeout": 15}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "input=$(cat); case \"$input\" in *git*commit*) printf '%s' \"$input\" | sh \"${CLAUDE_PLUGIN_ROOT}/bin/adria\" hook commit ;; esac; exit 0", "timeout": 10}
+        ]
+      }
+    ]
+  }
+}

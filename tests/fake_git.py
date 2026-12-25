@@ -23,11 +23,29 @@ def frontend(**changes):
 
 
 class FakeGit:
+    """Branch state is keyed by the repository folder's name; a test sets only what it needs."""
+
     def __init__(self, *repos):
         self.repos = list(repos)
+        self.on = {}              # {folder: checked out branch}; absent: detached
+        self.heads = {}           # {folder: what origin/HEAD names}
+        self.sync = {}            # {folder: (ahead, behind)} of the checked out branch; absent: not on the remote
 
     def repositories(self, path):
         return self.repos
+
+    def current_branch(self, folder):
+        return self.on.get(folder.name)
+
+    def has_branch(self, folder, name):
+        branches = next(r.branches for r in self.repos if r.path == folder)
+        return name in branches or f"origin/{name}" in branches
+
+    def default_branch(self, folder):
+        return self.heads.get(folder.name)
+
+    def ahead_behind(self, folder, branch):
+        return self.sync.get(folder.name)
 
     def user_email(self):
         return "dev@test"

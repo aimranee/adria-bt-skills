@@ -5,7 +5,8 @@ The second half reads the services, merges with what is already configured, and 
 profile.json, projects/<KEY>.json and repos.json under config.home(), plus one deny rule in the
 user's Claude settings that keeps the credentials file away from the agent.
 
-Existing configuration is kept; only what is missing is filled, and `--set` overrides.
+Existing configuration is kept; only what is missing is filled, `--set` overrides, and `--fresh` detects the
+folder's configuration again.
 """
 import copy
 import json
@@ -19,6 +20,7 @@ import webbrowser
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import config
 from .config import ConfigError, normalize_remote
@@ -26,12 +28,16 @@ from .http import ApiError
 from .mytime import MyTimeError
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
+# the two likely causes of a 401: the token page also makes scoped tokens, which the site's own address refuses
+TOKEN_HINT = ('check that the email is the one you sign in to Jira with and that the token was made with '
+              '"Create API token", not "with scopes"')
 CHANGE_WORDS = ("feature", "feat", "fix", "bugfix", "hotfix", "refactor", "chore", "docs", "test")
 IGNORED_BRANCHES = ("main", "master", "develop", "HEAD", "origin")
 PLACEHOLDERS = ("key", "type", "sprint", "summary")
 STAGE_NAMES = config.STAGES + ("blocked",)
 PREFIX_MAX = 40
 MIN_TOKEN, MAX_TOKEN = 20, 500   # an API token is one line of this length; anything else is not one
+EMAIL_RE = re.compile(r"[\w.%+'-]+@[\w-]+(?:\.[\w-]+)*")   # printed into a command line, so nothing a shell reads
 HISTORY_COMMITS = 300
 KEYS_PER_REPO = 10   # the newest distinct tickets of each repository: its current epic and prefix, not its oldest
 VOTE_WINDOW = 40   # only the newest commits vote: a repository's current convention, not its oldest
@@ -285,6 +291,16 @@ def parse_sets(items):
     return sets
 
 
+def stored_templates():
+    """repos.json keyed by the remotes as they are normalised today: an entry stored under another host of the same
+    repository still counts."""
+    stored = config.read_json(config.home() / "repos.json")
+    merged = {}
+    for remote in sorted(stored, key=lambda r: normalize_remote(r) == r):   # the current form wins
+        merged.setdefault(normalize_remote(remote), {}).update(stored[remote])
+    return merged
+
+
 # =====================================================================================================
 # Git
 # =====================================================================================================
@@ -324,6 +340,31 @@ class Git:
             repos.append(Repo(folder, normalize_remote(url) if url and url.strip() else None,
                               [s for s in log.splitlines() if s.strip()], [b for b in refs.splitlines() if b.strip()]))
         return repos
+
+    def current_branch(self, folder):
+        """The checked out branch, None on a detached head."""
+        out = self._run(folder, "symbolic-ref", "--short", "-q", "HEAD")
+        return out.strip() if out else None
+
+    def has_branch(self, folder, name):
+        """Whether the repository has the branch, its own or origin's as last fetched."""
+        return any(self._run(folder, "show-ref", "--verify", "-q", f"refs/{where}/{name}") is not None
+                   for where in ("heads", "remotes/origin"))
+
+    def default_branch(self, folder):
+        """The branch origin/HEAD names, None when this clone does not record it."""
+        out = self._run(folder, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
+        return out.strip()[len("origin/"):] if out else None
+
+    def ahead_behind(self, folder, branch):
+        """(commits not on the remote, commits only on the remote) as of the last fetch or push; None when the
+        remote has no such branch."""
+        out = self._run(folder, "rev-list", "--left-right", "--count",
+                        f"refs/remotes/origin/{branch}...refs/heads/{branch}", "--")
+        if out is None:
+            return None
+        behind, ahead = out.split()
+        return int(ahead), int(behind)
 
     def user_email(self):
         out = self._run(".", "config", "user.email")
@@ -466,6 +507,58 @@ class Clipboard:
         self._first_that_works(self._commands()[1], stdin="")
 
 
+def claude_email():
+    """The email of the Claude login, None when there is none. The file holds secrets elsewhere:
+    nothing but oauthAccount.emailAddress is taken from it."""
+    path = Path(os.environ.get("ADRIA_BT_CLAUDE_JSON") or Path.home() / ".claude.json")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["oauthAccount"]["emailAddress"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def _stored_email():
+    try:
+        return config.stored_email("jira")
+    except (ConfigError, OSError, AttributeError):   # an unreadable credentials file offers no candidate
+        return None
+
+
+def _plain(label):
+    return re.sub(r"[^a-z0-9]", "", label.lower())
+
+
+def _on_site_domain(email):
+    """Whether the email's domain is named like the Jira site: https://demo-co.atlassian.net and x@democo.tld."""
+    site = urlparse(config.site()["jira"]["site"]).hostname
+    return _plain(email.rpartition("@")[2].split(".")[0]) == _plain(site.split(".")[0])
+
+
+def email_candidates(git):
+    """-> [(email, note)] for the Jira account, the one to recommend first. Local reads only.
+    The stored email comes first, because it has already worked."""
+    found = [(_stored_email(), "stored with the current token"), (claude_email(), "your Claude account"),
+             (git.user_email(), "git user.email")]
+    found = [(email, note) for email, note in found if isinstance(email, str) and EMAIL_RE.fullmatch(email)]
+    # stable, so Claude stays ahead of git when both or neither match
+    found.sort(key=lambda f: (f[1] != "stored with the current token", not _on_site_domain(f[0])))
+    candidates, seen = [], set()
+    for email, note in found:
+        if email.lower() in seen:
+            continue
+        seen.add(email.lower())
+        candidates.append((email, note + (", domain matches the Jira site" if _on_site_domain(email) else "")))
+    return candidates
+
+
+def render_email_choice(candidates):
+    lines = ["email: which email do you sign in to Jira with?"]
+    for email, note in candidates:
+        value = f'"{email}"' if "'" in email else email
+        lines.append(f"  --email {value}    ({note})")
+    return "\n".join(lines + ['  --email "<EMAIL>"'])
+
+
 def open_token_page(opener=None):
     (opener or webbrowser.open)(TOKEN_URL)
     return TOKEN_URL
@@ -484,16 +577,31 @@ def token_from_clipboard(clipboard):
     return text
 
 
+def check_token(make_jira, email, token, again, later):
+    """The display name of the account the token signs in to. ConfigError when that is not confirmed, so that
+    nothing unchecked is stored. Only a 401 or 403 blames the token or the email, and ends with `again`; anything
+    else is Jira failing to answer properly, and ends with `later`."""
+    status = 0
+    try:
+        return make_jira(email, token).me()["displayName"]
+    except ApiError as e:
+        status = e.status
+        if status in (401, 403):
+            hint = f": {TOKEN_HINT}; then {again}" if status == 401 else f"; {again}"
+            raise ConfigError(f"Jira refused the token (HTTP {status}){hint}") from None
+    except (KeyError, TypeError):   # JSON, but not an account
+        pass
+    raise ConfigError("Jira could not be reached or answered with an error"
+                      + (f" (HTTP {status})" if status else "") + f"; the token was not stored, {later}")
+
+
 def store_token_from_clipboard(clipboard, email, make_jira, save=None):
     """Check the clipboard's token against Jira, store it, clear the clipboard. -> (display name, cleared).
     Once a token has been read it is cleared from the clipboard whatever happens next."""
     token = token_from_clipboard(clipboard)
     cleared = False
     try:
-        try:
-            me = make_jira(email, token).me()
-        except ApiError as e:
-            raise ConfigError(f"Jira refused the token (HTTP {e.status}); copy it again and retry") from None
+        name = check_token(make_jira, email, token, "copy it again and retry", "copy it again and retry later")
         (save or config.save_credentials)("jira", email, token)
     finally:
         try:
@@ -501,7 +609,7 @@ def store_token_from_clipboard(clipboard, email, make_jira, save=None):
             cleared = True
         except OSError:
             pass
-    return me["displayName"], cleared
+    return name, cleared
 
 
 # =====================================================================================================
@@ -545,6 +653,12 @@ def _short(remote):
     return remote.rsplit("/", 1)[-1]
 
 
+def short_names(remotes):
+    """{remote: the name it is shown and `--set` by}: its last part, the whole remote when two share that."""
+    lasts = [_short(r) for r in remotes]
+    return {r: (_short(r) if lasts.count(_short(r)) == 1 else r) for r in remotes}
+
+
 SOFT_ERRORS = (ApiError, MyTimeError, KeyError, TypeError, ValueError)
 
 
@@ -555,12 +669,14 @@ class Module:
     existing_name: str
     epic: str
     prefix: str
+    left: tuple = None     # (project config, module name) the folder was in before it changed project
 
 
 class Setup:
-    def __init__(self, jira, mytime, repos, sets, report, dry_run):
+    def __init__(self, jira, mytime, repos, sets, report, dry_run, fresh=False):
         self.jira, self.mytime, self.repos, self.sets = jira, mytime, repos, sets
         self.report, self.dry_run = report, dry_run
+        self.fresh = fresh        # infer as if nothing were stored for this folder; the report still compares with it
         self.home = config.home()
         self.writes = {}          # path -> new content
         self._real = self._tickets = self._keys = None
@@ -660,11 +776,12 @@ class Setup:
             existing_cfg, existing_name = config.resolve(found, config.projects())
         except ConfigError:
             existing_cfg = existing_name = None
-        if existing_cfg and self.sets.get("project") not in (None, existing_cfg["key"]):
-            existing_cfg = existing_name = None
-        old = existing_cfg["modules"][existing_name] if existing_cfg else {}
+        # what is stored and may be inferred from: nothing on a fresh run, or when --set changes the project
+        moving = bool(existing_cfg) and self.sets.get("project") not in (None, existing_cfg["key"])
+        usable = bool(existing_cfg) and not moving and not self.fresh
+        old = existing_cfg["modules"][existing_name] if usable else {}
 
-        project = self.sets.get("project") or (existing_cfg["key"] if existing_cfg else None)
+        project = self.sets.get("project") or (existing_cfg["key"] if usable else None)
         epic = self.sets.get("epic") or old.get("epic")
         prefix = self.sets.get("prefix") or old.get("titlePrefix")
         if "project" in self.sets and project not in self.real_projects():
@@ -676,6 +793,10 @@ class Setup:
             if project is None:
                 self.report.choices += self._project_choices(ranked, len(self.tickets()))
                 return None, Module(None, None, epic, prefix)
+
+        left = None
+        if existing_cfg and project != existing_cfg["key"]:
+            left, existing_cfg, existing_name = (existing_cfg, existing_name), None, None
 
         choices = []
         pool = [t for t in self.tickets() if t.project == project] if None in (epic, prefix) else []
@@ -702,7 +823,7 @@ class Setup:
                 choices.append(Choice("prefix", "what text starts this module's ticket titles (the part before "
                                                 "the colon)?", hints, "<PREFIX>"))
         self.report.choices += choices
-        return project, Module(existing_cfg, existing_name, epic, prefix)
+        return project, Module(existing_cfg, existing_name, epic, prefix, left)
 
     def _project_choices(self, ranked, total):
         if ranked:
@@ -731,6 +852,9 @@ class Setup:
         path = self.home / "projects" / f"{project}.json"
         old = config.read_json(path)
         cfg = copy.deepcopy(old) if old else {"key": project}
+        if self.fresh:      # what setup detects is detected again; `old` is still what the report compares with
+            for detected in ("language", "stages", "ticketTypes", "sprintField"):
+                cfg.pop(detected, None)
         lines = []        # held back until the file is known to be valid, so the report never claims a save that did not happen
 
         def put(how, label, value):
@@ -740,18 +864,23 @@ class Setup:
             put("kept", "ticketTypes", ", ".join(cfg["ticketTypes"]))
         else:
             cfg["ticketTypes"] = [n for n, level in self.jira.issue_type_levels(project).items() if level == 0]
-            put("set", "ticketTypes", ", ".join(cfg["ticketTypes"]))
+            put("kept" if old.get("ticketTypes") == cfg["ticketTypes"] else "set", "ticketTypes",
+                ", ".join(cfg["ticketTypes"]))
 
-        have = dict(cfg.get("stages") or {})
+        have = dict(old.get("stages") or {})
+        known = dict(cfg.get("stages") or {})
         forced_raw = {k[6:]: v for k, v in self.sets.items() if k.startswith("stage.")}
         choices = []
-        if forced_raw or any(s not in have for s in config.STAGES):
+        if forced_raw or any(s not in known for s in config.STAGES):
             statuses = self.jira.project_statuses(project)
             forced = {s: canonical_status(statuses, v) for s, v in forced_raw.items()}
-            cfg["stages"], choices = infer_stages(statuses, {**have, **forced})
+            cfg["stages"], choices = infer_stages(statuses, {**known, **forced})
             check_stages(statuses, cfg["stages"])
         for stage, status in (cfg.get("stages") or {}).items():
             put("kept" if have.get(stage) == status else "set", f"stages.{stage}", status)
+        for stage in STAGE_NAMES:
+            if stage in have and stage not in (cfg.get("stages") or {}):
+                put("set", f"stages.{stage}", "not set")
 
         if cfg.get("sprintField"):
             put("kept", "sprintField", cfg["sprintField"])
@@ -759,9 +888,10 @@ class Setup:
             field_id = self.jira.sprint_field_id()
             if field_id and self.jira.uses_sprints(project, field_id):
                 cfg["sprintField"] = field_id
-                put("set", "sprintField", field_id)
+                put("kept" if old.get("sprintField") == field_id else "set", "sprintField", field_id)
             else:
-                put("set", "sprints", "not used: no open sprint now")
+                unchanged = self.fresh and old and not old.get("sprintField")
+                put("kept" if unchanged else "set", "sprints", "not used: no open sprint now")
 
         if cfg.get("language"):
             put("kept", "language", cfg["language"])
@@ -770,18 +900,20 @@ class Setup:
                 guess = guess_language(self.jira.recent_summaries(project, mine=True)) \
                     or guess_language(self.jira.recent_summaries(project, mine=False))
             except ApiError as e:
-                guess = None
+                guess = old.get("language")   # a failed read detects nothing, so it removes nothing
                 self.report.warnings.append(f"could not read recent tickets to guess the language ({e.status})")
             if guess:
                 cfg["language"] = guess
-                put("set", "language", guess)
+                put("kept" if old.get("language") == guess else "set", "language", guess)
+            elif old.get("language"):
+                put("set", "language", "not set: the recent ticket titles give no clear signal")
 
         if module.epic and module.prefix:
             modules = dict(cfg.get("modules") or {})
             name = module.existing_name if module.existing_name in modules else \
                 (module.prefix if module.prefix in modules else None) or module.prefix
             before = modules.get(name, {})
-            repos = list(before.get("repos", []))
+            repos = list(dict.fromkeys(map(normalize_remote, before.get("repos", []))))
             repos += [r.remote for r in self.repos if r.remote and r.remote not in repos]
             modules[name] = {"titlePrefix": module.prefix, "epic": module.epic, "repos": repos}
             cfg["modules"] = modules
@@ -800,14 +932,33 @@ class Setup:
         for how, label, value in lines:
             self.report.put(how, label, value)
         self.save(path, cfg)
+        if module.left and module.epic and module.prefix:
+            self.leave_module(*module.left)
+
+    def leave_module(self, cfg, name):
+        """Take this folder's repositories out of the module they were in, so that the folder matches one module.
+        A module left with none is removed: no folder can reach it, and `ticket create` looks a module up by name
+        across projects, so it could get a plan for the new one refused."""
+        path = self.home / "projects" / f"{cfg['key']}.json"
+        new = copy.deepcopy(config.read_json(path))
+        here = {r.remote for r in self.repos}
+        module = new["modules"][name]
+        module["repos"] = [r for r in module["repos"] if normalize_remote(r) not in here]
+        label = f"project {cfg['key']}.modules.{name}"
+        if module["repos"]:
+            self.report.put("set", f"{label}.repos", ", ".join(module["repos"]))
+        else:
+            del new["modules"][name]
+            self.report.put("set", label, "removed: this folder's repositories moved to another project")
+        self.save(path, new)
 
     # ---------- repositories ----------
 
     def repo_templates(self, project):
         path = self.home / "repos.json"
-        stored = copy.deepcopy(config.read_json(path))
+        stored = stored_templates()
         remotes = [r.remote for r in self.repos if r.remote]
-        names = {r: (_short(r) if [_short(x) for x in remotes].count(_short(r)) == 1 else r) for r in remotes}
+        names = short_names(remotes)
         for key in self.sets:
             target = key.partition(":")[2]
             if target and target not in remotes and target not in names.values():
@@ -831,15 +982,12 @@ class Setup:
                 continue
             entry = stored.setdefault(repo.remote, {})
             for kind in ("commit", "branch"):
-                value, how = forced(kind, repo.remote), "set"
-                if value:
-                    how = "kept" if entry.get(kind) == value else "set"
-                elif entry.get(kind):
-                    value, how = entry[kind], "kept"
-                else:
+                value = forced(kind, repo.remote) or (None if self.fresh else entry.get(kind))
+                if not value:
                     value = (repo_commit_template(repo.subjects, key_re()) if kind == "commit"
                              else repo_branch_template(repo.subjects, repo.branches, key_re()))
                 if value:
+                    how = "kept" if entry.get(kind) == value else "set"
                     entry[kind] = value
                     self.report.put(how, f"repos.{names[repo.remote]}.{kind}", value)
                 else:
@@ -895,10 +1043,12 @@ class Setup:
             temp.unlink(missing_ok=True)
 
 
-def run(path, set_args, connect, git, dry_run=False, settings=None):
+def run(path, set_args, connect, git, dry_run=False, settings=None, fresh=False):
     """Configure everything for the folder. -> the Report. Raises ConfigError / ApiError on a real failure.
     Every --set and every inference is checked, and every file is staged, before anything on disk changes:
-    the credentials rule and the configuration files are committed last."""
+    the credentials rule and the configuration files are committed last.
+    `fresh` infers as if nothing were stored for this folder, and writes only once no choice is left: a partial
+    save would mix newly detected values with old ones."""
     sets = parse_sets(set_args)
     report = Report(dry_run)
     jira, mytime = connect(dry_run)   # ConfigError when there is no token yet
@@ -906,7 +1056,7 @@ def run(path, set_args, connect, git, dry_run=False, settings=None):
     if not repos:
         raise ConfigError(f"{path}: no git repository here or in its sub-folders")
 
-    setup = Setup(jira, mytime, repos, sets, report, dry_run)
+    setup = Setup(jira, mytime, repos, sets, report, dry_run, fresh)
     try:
         setup.profile(jira.me())
         project, module = setup.project_and_module()
@@ -915,8 +1065,13 @@ def run(path, set_args, connect, git, dry_run=False, settings=None):
         setup.roles(project)
         setup.repo_templates(project)
         setup.save(setup.profile_path, setup.profile_data)
+        unfinished = fresh and bool(report.choices)
+        if unfinished:
+            setup.writes.clear()
+            report.warnings.append("nothing is written: a fresh run saves only when no choice is left; "
+                                   "run it again with --fresh and every --set together")
         setup.stage()
-        how, text = protect_credentials(settings or settings_path(), dry_run)
+        how, text = protect_credentials(settings or settings_path(), dry_run or unfinished)
         setup.commit()
     finally:
         setup.discard()
@@ -957,7 +1112,7 @@ def local_state(path, git):
     repos = [r for r in git.repositories(path) if r.remote]
     if not repos:
         missing.append("git repository")
-    stored = config.read_json(config.home() / "repos.json")
+    stored = stored_templates()
     cfg = name = why = role = None
     all_projects = config.projects()
     try:
@@ -981,7 +1136,9 @@ def status(path, git, settings=None):
     if state.email:
         lines.append(f"jira credentials: stored for {state.email}")
     else:
-        lines.append("jira credentials: missing (run: adria auth open jira, then adria auth set jira --from-clipboard)")
+        lines.append("jira credentials: missing (run: adria auth open jira, then "
+                     "adria auth set jira --from-clipboard --email <your Jira email>; "
+                     "adria auth email lists candidates)")
     if credentials_protected(settings or settings_path()):
         lines.append("credentials protection: on")
     else:
@@ -1003,7 +1160,8 @@ def status(path, git, settings=None):
         lines.append(f"project: {cfg['key']}, module {state.module}, role {state.role or 'not set'}")
         lines.append(f"  title: {module['titlePrefix']}: <summary>, epic {module['epic']}")
         lines.append("  stages: " + ", ".join(f"{s}={v}" for s, v in cfg["stages"].items()))
-        lines.append(f"  sprints: {'yes' if cfg.get('sprintField') else 'no'}, language {cfg.get('language', 'not set')}")
+        lines.append(f"  sprints: {'yes' if cfg.get('sprintField') else 'no'}"
+                     + (f", language {cfg['language']}" if cfg.get("language") else ""))
     for repo in state.repos:
         entry = state.stored.get(repo.remote, {})
         for kind in ("commit", "branch"):
