@@ -1,0 +1,8 @@
+{
+  "name": "adria-bt",
+  "version": "0.1.0",
+  "description": "Role-aware skills for teams on Jira, Bitbucket and MyTime: grill, spec, tickets, code, pull request, timesheet.",
+  "author": {
+    "name": "Aimrane Essakhi"
+  }
+}
