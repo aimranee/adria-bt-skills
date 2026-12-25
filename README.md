@@ -6,7 +6,7 @@ Author: Aimrane Essakhi. Private repository; see [LICENSE](LICENSE).
 
 ## Status
 
-Milestones 1 and 2 of 6 are done: the CLI core and `setup`. The ticket flow comes next. The design, the build order and what is still unverified are in [docs/design.md](docs/design.md).
+The CLI core, `setup` and the ticket flow (`challenge`, `to-spec`, `to-tickets`) are built. The code flow comes next. The design, the build order and what is still unverified are in [docs/design.md](docs/design.md).
 
 ## Install
 
@@ -26,7 +26,7 @@ python cli/adria.py auth open jira           # open the page where the API token
 python cli/adria.py auth set jira --from-clipboard   # check the copied token, store it, clear the clipboard
 python cli/adria.py setup [PATH] [--dry-run] # configure a product folder from Jira, MyTime and git history
 python cli/adria.py status [PATH]            # what is configured for the folder, what is missing
-python cli/adria.py project show             # project and module for the current folder
+python cli/adria.py context [PATH] [--json]  # who and where I am, from local files only
 python cli/adria.py ticket mine              # my open tickets
 python cli/adria.py ticket create PLAN.json --dry-run
 python cli/adria.py ticket move KEY doing --dry-run
