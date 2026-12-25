@@ -1,10 +1,21 @@
 adria-bt includes skills adapted from Matt Pocock's skills pack
 (https://github.com/mattpocock/skills), version 1.3.1, used under the MIT License below.
 
-adria-bt skill        adapted from
-skills/challenge      skills/productivity/grilling
-skills/spec           skills/engineering/to-spec
-skills/tickets        skills/engineering/to-tickets
+adria-bt skill          adapted from
+skills/ask-aimrane      skills/engineering/ask-matt
+skills/challenge        skills/productivity/grilling
+skills/code-review      skills/engineering/code-review
+skills/diagnose         skills/engineering/diagnosing-bugs
+skills/domain-modeling  skills/engineering/domain-modeling
+skills/implement        skills/engineering/implement
+skills/pr               skills/engineering/pr
+skills/setup            skills/engineering/setup-matt-pocock-skills
+skills/spec             skills/engineering/to-spec
+skills/tdd              skills/engineering/tdd
+skills/tickets          skills/engineering/to-tickets
+
+The pull request description template in skills/pr comes, through that pack, from the
+show-me skill by Dex Horthy, Humanlayer (https://github.com/humanlayer/skills).
 
 -------------------------------------------------------------------------------
 
