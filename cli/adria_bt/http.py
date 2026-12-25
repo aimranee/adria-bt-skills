@@ -68,6 +68,7 @@ def _redirect(location):
 class Client:
     def __init__(self, base_url, email, token, transport=None):
         self.base = base_url.rstrip("/")
+        self.email = email
         encoded = base64.b64encode(f"{email}:{token}".encode()).decode()
         self._authorization = f"Basic {encoded}"
         self._credential = (self._authorization, encoded, token)

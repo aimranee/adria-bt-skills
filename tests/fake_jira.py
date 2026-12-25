@@ -49,6 +49,7 @@ class FakeJira:
         self.groups = {ME: ["demo-devs"]}
         self.my_titles, self.project_titles = [], []
         self.sprint_search_fails = False
+        self.email = None   # Jira can leave the address out
         self.reject_token = False
         self.fail_status = 400        # the status the two hooks below answer with: 4xx not carried out, 5xx unknown
         self.creates_allowed = None   # None: any number of creates succeed; N: the (N+1)th fails with fail_status
@@ -86,7 +87,7 @@ class FakeJira:
         if bare == "/rest/api/3/myself":
             if self.reject_token:
                 return 401, b'{"message": "Unauthorized"}'
-            return self._ok({"accountId": ME, "displayName": "Me"})
+            return self._ok({"accountId": ME, "displayName": "Me", **({"emailAddress": self.email} if self.email else {})})
         m = re.fullmatch(r"/rest/api/3/project/([A-Z]+)", bare)
         if m and m.group(1) in self.projects:
             return self._ok({"issueTypes": [{"name": "Story", "hierarchyLevel": 0}, {"name": "Bug", "hierarchyLevel": 0},

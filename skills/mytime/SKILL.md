@@ -89,7 +89,7 @@ Only on a yes, run `adria mytime log "<plan>" --approved <fingerprint>` and repo
 
 They asked in their opening message or in answer to step 7. Take the week they named, else the oldest one that is full and not submitted. Run `adria mytime submit --week <monday> --dry-run`.
 
-- **Exit 0**: show the week's total and, for each project, its hours and the team lead's name, or that it is already submitted. On `nothing to submit`, go to step 7. Otherwise ask whether to submit, recommending yes and saying plainly that a submitted week cannot be taken back.
+- **Exit 0**: show the week's total and, for each project, its hours and the team lead's name, or that it is already submitted. On `nothing to submit`, go to step 7. Otherwise ask whether to submit, recommending yes and saying plainly that a submitted week cannot be taken back. When a line contains `who received your week of <date>`, MyTime has no account for the team lead, so the CLI proposes whoever received the user's last week. Name that person and the reason in the question, and ask whether they are still the right one instead of recommending yes: only the user knows whether the lead has changed. On a no, the week is submitted in MyTime itself.
 - **Exit 2**: nothing was submitted, for any project. Show the reason as it is. A day that is not at 8 h goes back to step 3. When the team lead cannot be established, say that this week has to be submitted in MyTime itself.
 
 Only on a yes, run `adria mytime submit --week <monday> --approved <fingerprint>` and report the `submitted` lines. On `the week changed since the dry run`, do the dry run and ask again. On exit 4 or a call that was cut off, show the output, ask the user to look at MyTime, and submit nothing more.

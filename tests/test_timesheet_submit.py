@@ -84,6 +84,69 @@ class Submission(SubmitCase):
             "DEMO: MyTime gives no account for the team lead it records (lead@example.test), so there is "
             "nobody to send to: submit this week in MyTime itself, or ask for the team's lead to be corrected"])
 
+    def lead_without_an_account(self, **received):
+        """Seen live: a team whose lead is an email address. `received`: {monday "M_D_YYYY": reviewerId}."""
+        self.app.teams_by_project["DEMO"] = [{**LEAD, "responsable": "lead@example.test"}]
+        for period, person in received.items():
+            self.app.approvals[("DEMO", period.lstrip("w").replace("_", "-"))] = {
+                "id": 1, "status": "WAITING_FOR_APPROVAL", "reviewerId": person}
+
+    def test_a_lead_with_no_account_is_replaced_by_who_received_the_latest_earlier_week(self):
+        self.lead_without_an_account(w11_2_2026="acc-lead-2", w10_26_2026="acc-lead", w11_23_2026="acc-lead")
+        prepared = self.prepare()
+        self.assertEqual(prepared.lines[1], "DEMO: 5 entries, 40h -> Lead Two, who received your week of 2026-11-02 "
+                                            "(MyTime gives no account for the team lead it records)")
+        self.assertEqual(prepared.items[0][2]["reviewer"],
+                         {"id": "acc-lead-2", "value": "acc-lead-2", "label": "Lead Two"})
+
+    def test_the_fingerprint_changes_with_the_person_the_week_goes_to(self):
+        prints = set()
+        for person in ("acc-lead", "acc-lead-2"):
+            self.lead_without_an_account(w11_9_2026=person)
+            prints.add(timesheet.submission_bytes(self.prepare()))
+        self.assertEqual(len(prints), 2)
+
+    def test_an_earlier_week_that_names_nobody_usable_is_refused_and_no_older_one_is_tried(self):
+        self.app.users["acc-me"] = "Me"
+        for person in ("acc-me", "acc-gone", None, 7):  # the user, no account any more, no value, not an id
+            self.lead_without_an_account(w11_9_2026=person, w11_2_2026="acc-lead")
+            self.assertIn("nobody to send to", self.refused()[0])
+
+    def test_a_user_who_is_the_lead_by_their_own_email_is_refused(self):
+        """The login email, or the one Jira gives for the account, in any case."""
+        self.fake.email = "Other@Example.Test"
+        for email in ("ME@test", "other@example.test"):
+            self.lead_without_an_account(w11_9_2026="acc-lead-2")
+            self.app.teams_by_project["DEMO"][0]["responsable"] = email
+            self.assertEqual(self.refused(), [
+                "DEMO: you are the team lead: your own week is submitted in MyTime itself"])
+
+    def test_the_search_reads_only_the_users_own_weeks(self):
+        self.lead_without_an_account(w11_2_2026="acc-lead")
+        asked, read = [], self.app._fn_getApprobationForPeriodAndProject
+        self.app._fn_getApprobationForPeriodAndProject = lambda p: asked.append(p["accountId"]) or read(p)
+        self.prepare()
+        self.assertEqual(asked, ["acc-me"] * 3)   # this week, then the two before it
+
+    def test_a_failed_read_during_the_search_is_a_refusal(self):
+        self.lead_without_an_account(w11_2_2026="acc-lead")
+        read = self.app._fn_getApprobationForPeriodAndProject
+        self.app._fn_getApprobationForPeriodAndProject = lambda p: (
+            {"status": 500, "message": "database down"} if p["period"] == "11-9-2026" else read(p))
+        self.assertIn("unexpected answer from the approval read", self.refused()[0])
+
+    def test_only_the_recent_weeks_are_searched(self):
+        self.lead_without_an_account(w9_7_2026="acc-lead")   # 10 weeks before
+        self.assertIn("Lead One, who received your week of 2026-09-07", self.prepare().lines[1])
+        self.app.approvals.clear()
+        self.lead_without_an_account(w8_31_2026="acc-lead")
+        self.assertIn("nobody to send to", self.refused()[0])
+
+    def test_a_lead_with_an_account_never_leads_to_a_search_of_earlier_weeks(self):
+        self.app.approvals[("DEMO", "11-9-2026")] = {"id": 1, "status": "APPROVED", "reviewerId": "acc-lead-2"}
+        self.assertTrue(self.prepare().lines[1].endswith("-> team lead Lead One"))
+        self.assertEqual(self.app.keys.count("getApprobationForPeriodAndProject"), 1)
+
     def test_two_teams_with_the_same_lead_are_one_team_lead(self):
         self.app.teams_by_project["DEMO"] = [LEAD, {**LEAD, "nom": "Team B"}]
         self.assertEqual(len(self.prepare().items), 1)

@@ -230,8 +230,18 @@ class MyTime:
         return body
 
     def approval(self, project, monday, account_id):
-        """The status of the project's approval for that week, None when the week is not submitted.
-        Only the app's known "not found" answer means not submitted: anything else unexpected is refused."""
+        """The status of the project's approval for that week, None when the week is not submitted."""
+        found = self._approval(project, monday, account_id)
+        return found and found["status"]
+
+    def submitted_to(self, project, monday, account_id):
+        """-> (submitted, who received that week as MyTime records it: an account id, or anything else)."""
+        found = self._approval(project, monday, account_id)
+        return bool(found), found and found.get("reviewerId")
+
+    def _approval(self, project, monday, account_id):
+        """The project's approval for that week, None when there is none. Only the app's known "not found" answer
+        means that: anything else unexpected is refused."""
         body = self.call("getApprobationForPeriodAndProject",
                          {"projectKey": project, "period": date_dashes(monday), "accountId": account_id})
         if isinstance(body, dict):
@@ -239,5 +249,5 @@ class MyTime:
             if status == 500 and str(body.get("message", "")).startswith(NOT_SUBMITTED):
                 return None
             if isinstance(status, str) and status:
-                return status
+                return body
         raise Refused(f"{project}: unexpected answer from the approval read: {str(body)[:200]}")

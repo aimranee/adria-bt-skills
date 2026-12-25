@@ -231,7 +231,7 @@ An early version, used so far by its author only. The command line tool and its 
 Not proven yet:
 
 - A real ticket creation and a real timesheet write through the plugin. Against the real services, both have only been dry-run.
-- Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool refuses rather than guess who the week goes to, so that week is submitted in MyTime itself.
+- Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool proposes whoever received your last submitted week, by name, for you to confirm. With no such week, it is submitted in MyTime itself.
 - The hooks firing in a live session, anything on macOS or Linux, and an install on a second machine.
 
 The full list is in [docs/design.md](docs/design.md).

@@ -388,25 +388,46 @@ def send_log(mytime, batch, out):
 
 # ---------- submitting a week ----------
 
-def _team_lead(mytime, project, account):
-    """The one team lead, other than the user, that the project's week goes to."""
+EARLIER_WEEKS = 10   # how far back to look for who received the user's last submitted week
+
+def _recipient(mytime, project, monday, account, emails):
+    """-> (the person the project's week goes to, how to show them). The one team lead other than the user. When
+    MyTime gives no account for the lead it records, whoever received the user's latest earlier week, named as such.
+    `emails`: the user's own, in lower case, since a lead can be recorded by email."""
     leads = {t["responsable"] for t in mytime.teams_of(account, project) if t.get("responsable")}
-    others = leads - {account}
-    if account in leads and not others:
+    others = {lead for lead in leads if lead != account and str(lead).lower() not in emails}
+    if leads and not others:
         raise Refused("you are the team lead: your own week is submitted in MyTime itself")
     if len(others) != 1:
         raise Refused(f"expected one team lead, found {len(others)}")
     lead = others.pop()
     found = mytime.reviewer(lead)
     if found is None:
+        found, week = _last_recipient(mytime, project, monday, account)
+        if found:
+            return found, (f"{found['displayName']}, who received your week of {week} "
+                           "(MyTime gives no account for the team lead it records)")
         raise Refused(f"MyTime gives no account for the team lead it records ({lead}), so there is nobody to "
                       "send to: submit this week in MyTime itself, or ask for the team's lead to be corrected")
-    return found
+    return found, f"team lead {found['displayName']}"
 
 
-def _project_week(mytime, project, monday, account, logged):
+def _last_recipient(mytime, project, monday, account):
+    """-> (person, monday) from the latest week submitted in the EARLIER_WEEKS before `monday`, else (None, None).
+    Only that one week counts: an older one could name somebody who has since been replaced."""
+    for back in range(1, EARLIER_WEEKS + 1):
+        week = monday - dt.timedelta(weeks=back)
+        submitted, person = mytime.submitted_to(project, week, account)
+        if submitted:
+            usable = isinstance(person, str) and person and person != account
+            found = mytime.reviewer(person) if usable else None
+            return (found, week) if found else (None, None)
+    return None, None
+
+
+def _project_week(mytime, project, monday, account, emails, logged):
     """-> (line to show, SaveApprobation payload) for one project not yet submitted."""
-    lead = _team_lead(mytime, project, account)
+    lead, shown = _recipient(mytime, project, monday, account, emails)
     rows = mytime.project_imputations(account, project, monday, monday + dt.timedelta(days=6))
     mine = [e for e in logged if _project_of(e["ticket"]) == project]
     hours = sum(row["timeSpentInHours"] for row in rows)
@@ -418,7 +439,7 @@ def _project_week(mytime, project, monday, account, logged):
     payload = {"reviewer": {"id": lead["accountId"], "value": lead["accountId"], "label": lead["displayName"]},
                "projectKey": project, "period": date_slashes(monday), "status": "WAITING_FOR_APPROVAL",
                "imputations": rows, "accountId": account}
-    return f"{project}: {len(rows)} entries, {_total(mine)}h -> team lead {lead['displayName']}", payload
+    return f"{project}: {len(rows)} entries, {_total(mine)}h -> {shown}", payload
 
 
 def prepare_submit(jira, mytime, day):
@@ -434,7 +455,9 @@ def prepare_submit(jira, mytime, day):
             short.append(f"{date} {hours}h")
     if short:
         raise Refused(f"the week of {monday} is not full, every weekday needs exactly {DAY_HOURS}h: {', '.join(short)}")
-    account = jira.me()["accountId"]
+    me = jira.me()
+    account = me["accountId"]
+    emails = {str(email).lower() for email in (me.get("emailAddress"), jira.client.email) if email}
     lines, items, errors = [f"week of {monday}: {_total(logged)}h"], [], []
     for project in sorted({_project_of(e["ticket"]) for e in logged}):
         try:
@@ -442,7 +465,7 @@ def prepare_submit(jira, mytime, day):
             if status is not None:
                 lines.append(f"{project}: already submitted ({status}), skipped")
                 continue
-            line, payload = _project_week(mytime, project, monday, account, logged)
+            line, payload = _project_week(mytime, project, monday, account, emails, logged)
         except Refused as reason:
             text = "; ".join(reason.reasons)
             errors.append(text if text.startswith(f"{project}:") else f"{project}: {text}")
