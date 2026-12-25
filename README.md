@@ -1,175 +1,255 @@
-# adria-bt
-
-**From an idea to Jira tickets, without leaving Claude Code.**
-
-adria-bt is a Claude Code plugin for teams that work with Jira, Bitbucket and MyTime. It questions your idea until it holds, writes the spec, splits it into tickets and creates them in Jira: under the right epic, with the right title prefix, in the current sprint, assigned to you.
-
 <p align="center">
-  <img src="docs/demo/demo.svg" alt="adria-bt in three steps: install the plugin, run setup, turn an idea into Jira tickets" width="800">
+  <img src="docs/demo/demo.svg" alt="adria-bt in four steps: install, set up, turn an idea into Jira tickets, then take a ticket from its branch to the pull request and the timesheet" width="560">
 </p>
 
-<p align="center"><sub>Illustration. The user is the author; the project, epic and tickets are invented.</sub></p>
+# Skills For Teams On Jira, Bitbucket And MyTime
 
-## Contents
+My Claude Code skills for the work around the code: the ticket, the branch, the commit message, the pull request, the timesheet.
 
-- [Quick start](#quick-start)
-- [The skills](#the-skills)
-- [What it does in Jira, and what it never does](#what-it-does-in-jira-and-what-it-never-does)
-- [Your token and your settings](#your-token-and-your-settings)
-- [When something goes wrong](#when-something-goes-wrong)
-- [Command line reference](#command-line-reference)
-- [Project status](#project-status)
-- [Development](#development)
-- [Credits and licence](#credits-and-licence)
+Coding agents write code well. They are bad at everything a team has agreed around it: which epic a ticket goes under, how a branch is named in this repository, where Friday's hours go. They guess, and a wrong guess in Jira is someone else's cleanup.
 
-## Quick start
+adria-bt learns those conventions once per product, then every skill follows them. Each skill is small, asks before it writes, and ends by proposing the next command. Nothing reaches Jira, git or MyTime without your yes.
 
-You need [Claude Code](https://claude.com/claude-code), Python 3.9 or later, git, and your Jira account. Tested on Windows.
+## Installation (30-second setup)
 
-### 1. Install the plugin
+You need [Claude Code](https://claude.com/claude-code), Python 3.9 or later, git, and read access to this repository.
 
-Once per machine, in a terminal:
+### 1. Get the plugin
 
+<details open>
+<summary><strong>With npx</strong></summary>
+
+```bash
+npx github:aimranee/adria-bt-skills
 ```
+
+Run it again to update.
+
+</details>
+
+<details>
+<summary><strong>With Claude Code's own commands</strong></summary>
+
+```bash
 claude plugin marketplace add aimranee/adria-bt-skills
 claude plugin install adria-bt@aimranee
 ```
 
-### 2. Set up your product folder
+</details>
 
-Open the folder that holds your product's repositories in Claude Code, then type:
+### 2. Run `/adria-bt:setup`
 
+Open Claude Code in the folder that holds your product's repositories and run it once. It will:
+
+- Ask which email you sign in to Jira with, recommending the one it found
+- Ask you to create an API token and copy it. It reads the clipboard, so the token never appears in the chat
+- Work out your project, module, epic, role and each repository's commit and branch conventions, from Jira, MyTime and your git history
+- Ask only what it could not work out, show you a draft, and write it when you say yes
+
+<details>
+<summary>What that looks like</summary>
+
+```text
+> /adria-bt:setup
+
+Which email do you sign in to Jira with?
+Recommended: imrane.essakhi@adria-bt.com, your Claude account, and its domain matches the Jira site
+
+> yes
+
+Create a token with the "Create API token" button, copy it, and reply "done".
+
+> done
+
+Stored the Jira token for Aimrane Essakhi. Here is the draft, nothing is written yet:
+
+- Project and module: SHOP, module Storefront
+- Epic: SHOP-10
+- Title prefix: Storefront, so titles read "Storefront: <summary>"
+- Ticket language: English, full detail
+- shop-api commit template: {key}: {summary}          (from your history)
+- shop-api branch template: {type}/{key}-{summary}    (from your history)
+
+Write it?
+Recommended: yes. You can also name any line to change.
+
+> yes
+
+Setup is complete.
 ```
-/adria-bt:setup
-```
 
-Setup does the work and asks you very little:
+</details>
 
-1. It opens the Jira page where you create an API token. Copy the token and reply `done`. The token is read from the clipboard, so it never appears in the chat.
-2. It works out your project, module, epic, role, sprint field and each repository's commit and branch conventions, from Jira, MyTime and your git history.
-3. It asks only what it could not work out, shows a summary, and writes the configuration when you say yes.
+### 3. That's it
 
-It ends on `status: ready`. It is safe to run again: it keeps what is already configured and fills in only what is missing.
+Whenever you wonder what comes next, type `/adria-bt:ask-aimrane`.
 
-### 3. Turn an idea into tickets
+## One Ticket, Start To Finish
 
-```
-/adria-bt:challenge  let users export the report as PDF
-/adria-bt:spec
-/adria-bt:tickets
-```
+The same example all the way: Aimrane wants accountants to export the month's invoices.
 
-| Step | What happens | What you do |
-|---|---|---|
-| `challenge` | Rounds of numbered questions, each with a recommended answer, until nothing is left assumed. | Answer. `yes` accepts a recommendation. |
-| `spec` | Writes the spec to `.scratch/<feature>/spec.md`. It stays on your machine. | Read it. |
-| `tickets` | Shows the tickets exactly as Jira will show them, with their blockers, then a dry run. | Say `yes` to create them. |
-
-Nothing reaches Jira before that last `yes`.
-
-## The skills
-
-| Skill | Use it to |
+| You type | You get |
 |---|---|
-| `/adria-bt:setup` | Configure a product folder. Safe to run again. |
-| `/adria-bt:challenge` | Stress-test an idea, a plan or a spec with hard questions. |
-| `/adria-bt:spec` | Turn the conversation into a written spec. |
-| `/adria-bt:tickets` | Split a spec into Jira tickets and create them after you approve. |
+| `/adria-bt:challenge export the month's invoices as CSV` | Rounds of numbered questions, each with a recommended answer. `yes` accepts one. |
+| `/adria-bt:spec` | `.scratch/invoice-csv-export/spec.md`, on your machine only. |
+| `/adria-bt:tickets` | The tickets as Jira will show them, a dry run, then after your yes:<br>`created SHOP-142: Storefront: Export invoices as CSV`<br>`created SHOP-143: Storefront: Add the Export button` |
+| `/adria-bt:start SHOP-142` | The branch `feature/SHOP-142-export-invoices-as-csv`, and the ticket moved to In Progress. |
+| `/adria-bt:implement` | The ticket built test-first, reviewed, and committed as<br>`SHOP-142: Add the CSV export endpoint` |
+| `/adria-bt:pr` | The branch pushed, the link that opens the pull request, its title and description ready to paste, and the ticket moved to review. |
+| `/adria-bt:mytime` | The week's gaps (`gaps up to 2026-12-18: 2026-12-17 4h, 2026-12-18 8h`), entries proposed from your commits and tickets, written after your yes, and the week submitted when you ask. |
 
-Tickets are written in your language (French or English) and at your level of detail: `full` (what, acceptance criteria, blocker links) or `light` (a title and two lines). Both are chosen during setup.
+The ticket key is written once, by Jira. After that no one types it, and it is the same everywhere.
 
-## What it does in Jira, and what it never does
+## Why These Skills Exist
 
-Every write goes through one small command line tool that checks its rules before it sends anything. A request that breaks a rule is refused whole.
+### #1: The ticket landed in the wrong place
 
-**It does**
+**The Problem**. An agent with Jira access creates a ticket where it thinks best: the wrong epic, no title prefix, not in the sprint, assigned to nobody. Someone has to find it and fix it.
 
-- Create stories and bugs under your module's epic, with the module's title prefix, assigned to you, in the active sprint.
-- Link tickets that block each other.
-- Move one of your own tickets to "in progress" or "in review".
+**The Fix** is [`/adria-bt:tickets`](./skills/tickets/SKILL.md). It can only create a story or a bug under your module's epic, with the module's title prefix, in the active sprint, assigned to you. You approve the text you see, and Jira receives exactly that text.
 
-**It never does**
+### #2: The agent built something else
 
-- Create or change an epic, or create a sub-task.
-- Move a ticket to done, or move a ticket that is not yours.
-- Update or delete anything.
+**The Problem**. You described the feature in two lines, the agent filled the gaps with guesses, and you found out at review.
 
-Every write has a `--dry-run` that prints the exact requests and sends none. If a write fails halfway, the tool says what now exists in Jira and what is uncertain, and it does not retry on its own.
+**The Fix** is [`/adria-bt:challenge`](./skills/challenge/SKILL.md), then [`/adria-bt:spec`](./skills/spec/SKILL.md). It reads the code for the facts, and asks you only the decisions, a few at a time. What nobody decided is listed as open instead of being invented.
+
+### #3: The branch and the commit ignore the convention
+
+**The Problem**. Every repository has its own way to name a branch and write a commit subject, and an agent imitates the last few commits, including the bad ones.
+
+**The Fix**. Setup stores each repository's convention. [`/adria-bt:start`](./skills/start/SKILL.md) and [`/adria-bt:implement`](./skills/implement/SKILL.md) get every name from it, and a hook warns when a commit message does not fit:
+
+```text
+$ adria commit check --message "added the button"
+warning: the subject does not fit the commit template of shop-api, "{key}: {summary}"; for example "SHOP-123: Say what changed"
+warning: the subject has no ticket key
+```
+
+### #4: The agent wrote to Jira on its own
+
+**The Problem**. One wrong call can close a ticket, rewrite an epic, or submit a timesheet that cannot be taken back.
+
+**The Fix**. The skills never call Jira or MyTime themselves. They go through one small command line tool that checks its rules first and refuses the whole request when one is broken:
+
+- **It can** create stories and bugs, link blockers, move your own ticket to in progress or in review, log your hours, and submit your week.
+- **It cannot** touch an epic, create a sub-task, move a ticket to done, move someone else's ticket, or update or delete anything.
+- Every write has a dry run that prints the exact requests. Creating tickets, logging hours and submitting a week also need the fingerprint that dry run printed, so what is sent is what you approved.
 
 These rules stop mistakes. They are not a security boundary: see [docs/design.md](docs/design.md).
 
-## Your token and your settings
+### #5: The timesheet is Friday's chore
 
-Everything personal lives in `~/.claude/adria-bt/` on your machine. Nothing personal is stored in this repository or in your product's repositories.
+**The Problem**. You rebuild the week from memory, one entry at a time.
 
-| File | Holds |
-|---|---|
-| `credentials.json` | Your Jira API token. |
-| `profile.json` | Your account, role, language and ticket detail level. |
-| `projects/<KEY>.json` | One Jira project: its statuses, ticket types, sprint field and modules. |
-| `repos.json` | Each repository's commit and branch conventions. |
+**The Fix** is [`/adria-bt:mytime`](./skills/mytime/SKILL.md). It reads the week, finds the days under 8 hours, and proposes entries from your commits and your tickets. You approve the table, it writes exactly that, and it submits the week only when you ask.
 
-Setup adds one rule to your Claude Code settings so the agent's file tools cannot open the token file, and saves a backup of the settings file first.
+## Reference
 
-## When something goes wrong
+**User-invoked** skills run only when you type them, because they change something: Jira, a branch, a commit, the timesheet. **Model-invoked** skills can also be reached for by the agent when the task fits.
 
-| You see | Do this |
-|---|---|
-| `Jira rejected the stored token (HTTP 401)` | The token expired or was revoked. Run `/adria-bt:setup` and copy a new one. |
-| `status: not ready, missing ...` | Run `/adria-bt:setup`. It fills in only what is missing. |
-| `REFUSED, nothing written` | A rule was broken and nothing was sent. The reason is on the next line. |
-| `PARTIAL, some changes were written` | Part of the request went through. The list shows what exists; check Jira before trying again. |
-| `adria: Python 3.9 or later is required` | Install Python 3.9 or later and make sure `python` runs it. |
-| `adria` is not found | Run `python <plugin folder>/cli/adria.py` with the same arguments. |
+**User-invoked**
 
-## Command line reference
+- **[spec](./skills/spec/SKILL.md)**: Write the conversation up as a spec in `.scratch/<feature>/spec.md`.
+- **[tickets](./skills/tickets/SKILL.md)**: Split a spec or a conversation into Jira tickets and create them after you approve.
+- **[start](./skills/start/SKILL.md)**: Pick one of your tickets, create its branch in the repositories it touches, move it to in progress.
+- **[implement](./skills/implement/SKILL.md)**: Build the ticket on its branch, test-first, then review and commit it.
+- **[pr](./skills/pr/SKILL.md)**: Push the branch, write the pull request title and description, move the ticket to review.
+- **[mytime](./skills/mytime/SKILL.md)**: Fill the gaps in your timesheet from your commits and tickets, and submit a full week when you ask.
+
+**Model-invoked**
+
+- **[setup](./skills/setup/SKILL.md)**: Configure a product folder. Safe to run again, to change one value or redo all of it.
+- **[ask-aimrane](./skills/ask-aimrane/SKILL.md)**: Ask which command fits where you are. The map of the pack.
+- **[challenge](./skills/challenge/SKILL.md)**: Put an idea, a plan or a spec through hard questions until nothing is left assumed.
+- **[tdd](./skills/tdd/SKILL.md)**: The red-green-refactor loop, one behaviour at a time.
+- **[diagnose](./skills/diagnose/SKILL.md)**: A disciplined loop for a bug whose cause is not known.
+- **[code-review](./skills/code-review/SKILL.md)**: Review a branch on two axes: the repository's standards, and the ticket.
+- **[domain-modeling](./skills/domain-modeling/SKILL.md)**: Keep the glossary and the decision records of a repository.
+
+<details>
+<summary><strong>The command line</strong></summary>
 
 The skills call these for you. They are useful on their own too.
 
-```
-adria setup [PATH] [--dry-run]        configure a product folder
-adria status [PATH]                   what is configured and what is missing
-adria context [PATH] [--json]         who and where I am, from local files only
-adria auth open jira                  open the page where the API token is created
-adria auth set jira --from-clipboard  check the copied token, store it, clear the clipboard
-adria auth status                     check the stored token
-adria sprint active PROJECT           the project's active sprint
-adria ticket mine                     my open tickets
-adria ticket get KEY                  one ticket with its description
-adria ticket create PLAN.json [--dry-run]
+```text
+adria status                              what is configured, and what is missing
+adria setup [--dry-run] [--fresh]         configure a folder; --fresh detects everything again
+adria auth email | open jira | status     the Jira email, the token page, a check of the stored token
+adria auth set jira --from-clipboard --email you@company.com
+adria ticket mine | get KEY
+adria ticket create PLAN.json --dry-run   then: --approved <fingerprint>
 adria ticket move KEY doing|review [--dry-run]
+adria branch KEY                          the branch name for a ticket, per repository
+adria commit message KEY --summary TEXT   the commit subject, per repository
+adria commit check --message TEXT         warns when a message does not fit
+adria pr link [--ticket KEY]              the link, title and push state of each pull request
+adria mytime week                         my entries, the days under 8h, what is submitted
+adria mytime log PLAN.json --dry-run      then: --approved <fingerprint>
+adria mytime submit --dry-run             then: --approved <fingerprint>
+adria mytime leave [holiday=KEY]          the shared tickets for holidays, vacation, sick days, travel
 ```
 
-Exit codes: `0` done, `1` usage, `2` refused and nothing written, `3` error and nothing written, `4` partly written.
+Exit codes: `0` done, `1` usage, `2` refused and nothing written, `3` error and nothing written, `4` partly written, or sent with an unknown outcome.
 
-## Project status
+</details>
 
-An early version, used so far by its author only.
+<details>
+<summary><strong>When something goes wrong</strong></summary>
 
-| Part | State |
+| You see | Do this |
 |---|---|
-| Command line tool, guarded Jira writes | Built and tested |
-| `setup` | Built, run for real on two products |
-| `challenge`, `spec`, `tickets` | Built |
-| Branches, pull requests, commit check | Planned |
-| MyTime timesheet | Planned |
+| `Jira refused the token (HTTP 401)` | Check the email is the one you sign in to Jira with, and that the token came from "Create API token", not "with scopes". |
+| `Jira rejected the stored token (HTTP 401)` | The token expired or was revoked. Run `/adria-bt:setup` and copy a new one. |
+| `status: not ready, missing ...` | Run `/adria-bt:setup`. It fills in only what is missing. |
+| `REFUSED, nothing written` | A rule was broken and nothing was sent. The reason is on the next line. |
+| `PARTIAL, some changes were written` | Part of the request went through. The list shows what exists: check there before trying again. |
+| `adria` is not found | Run `python <plugin folder>/cli/adria.py` with the same arguments. |
 
-Not yet proven: a real ticket creation (every write has only been dry-run), the skills running from an installed plugin, and an install on a second machine. The full list is in [docs/design.md](docs/design.md).
+</details>
+
+<details>
+<summary><strong>Where your token and settings live</strong></summary>
+
+Everything personal is in `~/.claude/adria-bt/` on your machine. Nothing personal is stored in this repository or in your product's repositories.
+
+| File | Holds |
+|---|---|
+| `credentials.json` | Your Jira email and API token. |
+| `profile.json` | Your account, role, language, ticket detail level and leave tickets. |
+| `projects/<KEY>.json` | One Jira project: its statuses, ticket types, sprint field and modules. |
+| `repos.json` | Each repository's commit and branch conventions. |
+
+Setup adds one rule to your Claude Code settings so the agent's file-reading tool cannot open the token file, and saves a backup of the settings file first.
+
+</details>
+
+## Status
+
+An early version, used so far by its author only. The command line tool and its rules are tested (over 500 tests, none touching the network). Every skill has been played out, conversation and commands, against a simulated Jira and MyTime with real git, and graded by an independent reader.
+
+Not proven yet:
+
+- A real ticket creation and a real timesheet write through the plugin. Against the real services, both have only been dry-run.
+- Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool refuses rather than guess the reviewer, so that week is submitted in MyTime itself.
+- The hooks firing in a live session, anything on macOS or Linux, and an install on a second machine.
+
+The full list is in [docs/design.md](docs/design.md).
 
 ## Development
 
-Standard library only; no dependencies to install.
+Python's standard library only: nothing to install.
 
-```
+```bash
 python -m unittest discover -s tests -t .
 python cli/adria.py --help
-python docs/demo/make_demo.py     # rebuild the animation above
+python docs/demo/make_demo.py     # rebuild the animation
 ```
 
-Tests never touch the network. The rules for contributing are in [CLAUDE.md](CLAUDE.md), and the reasons behind the design are in [docs/design.md](docs/design.md).
+The rules for contributing are in [CLAUDE.md](CLAUDE.md), and the reasons behind the design are in [docs/design.md](docs/design.md).
 
-## Credits and licence
+## Credits
 
 Written by Aimrane Essakhi. Private repository, all rights reserved: see [LICENSE](LICENSE).
 
-The `challenge`, `spec` and `tickets` skills are adapted from Matt Pocock's MIT-licensed skills pack, credited in [NOTICE](NOTICE).
+Most skills are adapted from [Matt Pocock's skills](https://github.com/mattpocock/skills), MIT-licensed and credited in [NOTICE](NOTICE). The idea of a small pack you can read in an afternoon is his.
