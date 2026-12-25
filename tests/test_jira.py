@@ -450,7 +450,7 @@ class PartialCreate(unittest.TestCase):
 class Transport(unittest.TestCase):
     def client(self, transport):
         from adria_bt.http import Client
-        return Client("https://jira.test", "me@test", "token", transport=transport)
+        return Client("https://jira.test", "me@test", "invented-api-token", transport=transport)
 
     def test_a_cut_answer_is_no_answer(self):
         import http.client

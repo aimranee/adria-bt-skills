@@ -66,7 +66,7 @@ class FakeJira:
         return [(m, p, b) for m, p, b in self.calls if m != "GET" and p not in reads]
 
     def client(self):
-        return Client("https://jira.test", "me@test", "token", transport=self._transport)
+        return Client("https://jira.test", "me@test", "invented-api-token", transport=self._transport)
 
     def _transport(self, method, url, headers, data):
         path = url.replace("https://jira.test", "")

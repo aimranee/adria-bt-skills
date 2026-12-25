@@ -21,7 +21,7 @@ class FakeMyTime:
         self.invoked = []      # (function key, payload) of every call that reached the app
 
     def client(self, base="https://jira.test"):
-        return Client(base, "me@test", "token", transport=self._transport)
+        return Client(base, "me@test", "invented-api-token", transport=self._transport)
 
     def _transport(self, method, url, headers, data):
         path = url.replace("https://jira.test", "")
