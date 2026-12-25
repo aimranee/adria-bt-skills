@@ -6,7 +6,7 @@ Author: Aimrane Essakhi. Private repository; see [LICENSE](LICENSE).
 
 ## Status
 
-The CLI core, `setup` and the ticket flow (`challenge`, `to-spec`, `to-tickets`) are built. The code flow comes next. The design, the build order and what is still unverified are in [docs/design.md](docs/design.md).
+The CLI core, `setup` and the ticket flow (`challenge`, `spec`, `tickets`) are built. The code flow comes next. The design, the build order and what is still unverified are in [docs/design.md](docs/design.md).
 
 ## Install
 

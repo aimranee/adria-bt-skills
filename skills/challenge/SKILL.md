@@ -37,4 +37,4 @@ Finding _facts_ is your job, never the user's. When a frontier question needs a 
 
 ## Done
 
-The session is done when the frontier is empty: every branch of the design tree visited, nothing left silently assumed. Ask the user to confirm you have reached a shared understanding, and act on nothing before they do. Then offer the next step: `/adria-bt:to-spec` writes it up as a spec.
+The session is done when the frontier is empty: every branch of the design tree visited, nothing left silently assumed. Ask the user to confirm you have reached a shared understanding, and act on nothing before they do. Then offer the next step: `/adria-bt:spec` writes it up as a spec.

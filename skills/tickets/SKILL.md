@@ -1,5 +1,5 @@
 ---
-name: to-tickets
+name: tickets
 description: Split a spec or the current conversation into Jira tickets for this folder's module, and create them through the adria CLI once the user approves.
 disable-model-invocation: true
 ---
@@ -18,7 +18,7 @@ The steps below use `site`, `module.name`, `module.titlePrefix`, `module.epic`, 
 
 ## 2. Gather the source
 
-Work from what the conversation already holds. When the user passes an argument, read it in full: a spec path with the Read tool, a ticket key with `adria ticket get <KEY>`. With neither and nothing in the conversation, look for `.scratch/*/spec.md` in the product folder and confirm with the user which one to use. None found: suggest `/adria-bt:challenge`, then `/adria-bt:to-spec`, and stop.
+Work from what the conversation already holds. When the user passes an argument, read it in full: a spec path with the Read tool, a ticket key with `adria ticket get <KEY>`. With neither and nothing in the conversation, look for `.scratch/*/spec.md` in the product folder and confirm with the user which one to use. None found: suggest `/adria-bt:challenge`, then `/adria-bt:spec`, and stop.
 
 ## 3. Explore the code
 

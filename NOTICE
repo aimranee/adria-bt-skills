@@ -3,8 +3,8 @@ adria-bt includes skills adapted from Matt Pocock's skills pack
 
 adria-bt skill        adapted from
 skills/challenge      skills/productivity/grilling
-skills/to-spec        skills/engineering/to-spec
-skills/to-tickets     skills/engineering/to-tickets
+skills/spec           skills/engineering/to-spec
+skills/tickets        skills/engineering/to-tickets
 
 -------------------------------------------------------------------------------
 

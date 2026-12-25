@@ -1,5 +1,5 @@
 ---
-name: to-spec
+name: spec
 description: Turn the current conversation into a local spec in .scratch/<feature>/spec.md, by synthesis rather than interview.
 disable-model-invocation: true
 ---
@@ -86,4 +86,4 @@ When that folder has no `.git` of its own, change no exclude file, even if a rep
 
 ## 5. Next
 
-Give the user the spec's path and offer the next step: `/adria-bt:to-tickets` splits it into Jira tickets.
+Give the user the spec's path and offer the next step: `/adria-bt:tickets` splits it into Jira tickets.
