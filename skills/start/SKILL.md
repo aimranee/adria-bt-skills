@@ -27,12 +27,14 @@ Run `adria context --json`. When `ready` is false, show the user each entry of `
 ## 2. Pick the ticket
 
 - **The user passed a key**: take it.
-- **No key**: run `adria ticket mine --project <project.key>`. Show the tickets whose status is `project.stages.todo`, those with this module's title prefix first, each with the `(blocked by <KEY>)` that ends its line, if any. Then ask whether to start the one you recommend, by key and title: one that is not blocked, and among those one that blocks another of the user's tickets. Give that as the reason ("it unblocks DEMO-14"); when nothing sets the tickets apart, take the first and say so. A ticket whose blockers are all in `project.stages.review` counts as not blocked; their status is in the same list, else in `adria ticket get`. None left to start: say so, show what is already under way, and stop.
+- **No key**: run `adria ticket mine --project <project.key>`. Show the tickets whose status is `project.stages.todo`, those with this module's title prefix first, each with the `(blocked by <KEY>)` that ends its line, if any. Then ask whether to start the one you recommend, by key and title: one that is not blocked, and among those one that blocks another of the user's tickets. Give that as the reason ("it unblocks DEMO-14"); when nothing sets the tickets apart, take the first and say so. A blocker in `project.stages.review` still blocks, since its code can change until it is done. None left to start: say so, show what is already under way, and stop. All of them blocked: say so with what each one waits for, and stop; the user can still name one.
 
 Run `adria ticket get <KEY>` and state its title, unless it is already on screen. For each `blocked by:` line, run `adria ticket get` on that key. The blockers that have not reached `project.stages.done` are open: name them with their status, and ask one question.
 
-- **All of them are in `project.stages.review`**: ask whether to start anyway, recommending yes and saying that the blocker's code is not in the base branch yet. When you recommend such a ticket from the list, say this in that question instead of asking twice.
-- **One is not that far**: ask whether to start another ticket instead, recommending yes: the blocker when it is the user's, else one from their list that is not blocked, named in the question. On a no, go on with this one.
+- **Another ticket can start**: ask whether to start that one instead, recommending yes, and name it in the question. Take the blocker when it is the user's, in `project.stages.todo` and not blocked itself, else one from their list that is not blocked.
+- **None can**: ask whether to wait for the blocker, recommending yes.
+
+The reason to give is that the blocker's code is not final, and not in the base branch yet when it is in review. On a no, go on with the ticket the user chose. On a yes to waiting, say that nothing was started, give `/adria-bt:start <KEY>` with the real key for when the blocker is done, and stop.
 
 ## 3. Choose the repositories
 

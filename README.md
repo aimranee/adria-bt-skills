@@ -187,7 +187,7 @@ adria pr link [--ticket KEY]              the link, title and push state of each
 adria mytime week                         my entries, the days under 8h, what is submitted
 adria mytime log PLAN.json --dry-run      then: --approved <fingerprint>
 adria mytime submit --dry-run             then: --approved <fingerprint>
-adria mytime leave [holiday=KEY]          the shared tickets for holidays, vacation, sick days, travel
+adria mytime leave [holiday=KEY]          the leave tickets: holidays, vacation, sick days, travel
 ```
 
 Exit codes: `0` done, `1` usage, `2` refused and nothing written, `3` error and nothing written, `4` partly written, or sent with an unknown outcome.
@@ -231,7 +231,7 @@ An early version, used so far by its author only. The command line tool and its 
 Not proven yet:
 
 - A real ticket creation and a real timesheet write through the plugin. Against the real services, both have only been dry-run.
-- Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool refuses rather than guess the reviewer, so that week is submitted in MyTime itself.
+- Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool refuses rather than guess who the week goes to, so that week is submitted in MyTime itself.
 - The hooks firing in a live session, anything on macOS or Linux, and an install on a second machine.
 
 The full list is in [docs/design.md](docs/design.md).

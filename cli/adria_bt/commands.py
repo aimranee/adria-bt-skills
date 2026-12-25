@@ -36,8 +36,8 @@ Plan: {"module": "<name>", "sprint": <id>|"none" (optional),
        "tickets": [{"ref", "type", "summary", "description" (markdown), "blockedBy": [ref or KEY]}]}
 MyTime plan: {"entries": [{"date": "YYYY-MM-DD", "ticket", "hours" (1 to 8), "description",
               "type": NORMAL|REMOTE|DEPLACEMENT|HORS_PRODUCTION (optional, NORMAL)}]}
-Not in MyTime here: recurring entries, overtime, travel expenses, approvals as a reviewer, editing or deleting an
-entry, un-submitting. The session-start hook does not read MyTime.
+Not in MyTime here: recurring entries, overtime, travel expenses, approving a member's week as the team lead,
+editing or deleting an entry, un-submitting. The session-start hook does not read MyTime.
 Exit codes: 0 done, 1 usage, 2 refused (a rule was broken before any write request was sent),
             3 configuration or API error (no write request was sent, or Jira answered the write with a 4xx status, or MyTime said no),
             4 partial (a write request was sent and something failed after it, or it got no answer, an unusable one or

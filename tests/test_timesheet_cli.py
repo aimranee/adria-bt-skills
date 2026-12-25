@@ -213,7 +213,7 @@ class Submit(CliCase):
     def test_the_dry_run_then_the_approved_submission(self):
         out = self.dry_run()
         lines = out.splitlines()
-        self.assertEqual(lines[:2], ["week of 2026-11-16: 40h", "DEMO: 5 entries, 40h -> reviewer Lead One"])
+        self.assertEqual(lines[:2], ["week of 2026-11-16: 40h", "DEMO: 5 entries, 40h -> team lead Lead One"])
         self.assertTrue(lines[2].startswith("DRY-RUN SaveApprobation contextToken=<redacted> {"))
         self.assertEqual(lines[4], "dry run OK, nothing submitted")
         self.assertEqual(self.app.writes, [])

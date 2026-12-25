@@ -388,25 +388,25 @@ def send_log(mytime, batch, out):
 
 # ---------- submitting a week ----------
 
-def _reviewer(mytime, project, account):
+def _team_lead(mytime, project, account):
     """The one team lead, other than the user, that the project's week goes to."""
     leads = {t["responsable"] for t in mytime.teams_of(account, project) if t.get("responsable")}
     others = leads - {account}
     if account in leads and not others:
         raise Refused("you are the team lead: your own week is submitted in MyTime itself")
     if len(others) != 1:
-        raise Refused(f"expected one team lead as reviewer, found {len(others)}")
+        raise Refused(f"expected one team lead, found {len(others)}")
     lead = others.pop()
     found = mytime.reviewer(lead)
     if found is None:
-        raise Refused(f"MyTime gives no account for the team lead it records ({lead}), so there is no reviewer to "
+        raise Refused(f"MyTime gives no account for the team lead it records ({lead}), so there is nobody to "
                       "send to: submit this week in MyTime itself, or ask for the team's lead to be corrected")
     return found
 
 
 def _project_week(mytime, project, monday, account, logged):
     """-> (line to show, SaveApprobation payload) for one project not yet submitted."""
-    lead = _reviewer(mytime, project, account)
+    lead = _team_lead(mytime, project, account)
     rows = mytime.project_imputations(account, project, monday, monday + dt.timedelta(days=6))
     mine = [e for e in logged if _project_of(e["ticket"]) == project]
     hours = sum(row["timeSpentInHours"] for row in rows)
@@ -418,7 +418,7 @@ def _project_week(mytime, project, monday, account, logged):
     payload = {"reviewer": {"id": lead["accountId"], "value": lead["accountId"], "label": lead["displayName"]},
                "projectKey": project, "period": date_slashes(monday), "status": "WAITING_FOR_APPROVAL",
                "imputations": rows, "accountId": account}
-    return f"{project}: {len(rows)} entries, {_total(mine)}h -> reviewer {lead['displayName']}", payload
+    return f"{project}: {len(rows)} entries, {_total(mine)}h -> team lead {lead['displayName']}", payload
 
 
 def prepare_submit(jira, mytime, day):

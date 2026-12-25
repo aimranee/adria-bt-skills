@@ -41,7 +41,7 @@ class SubmitCase(TimesheetCase):
 class Submission(SubmitCase):
     def test_a_project_week_is_sent_to_its_team_lead_with_the_entries_as_read(self):
         prepared = self.prepare()
-        self.assertEqual(prepared.lines, ["week of 2026-11-16: 40h", "DEMO: 5 entries, 40h -> reviewer Lead One"])
+        self.assertEqual(prepared.lines, ["week of 2026-11-16: 40h", "DEMO: 5 entries, 40h -> team lead Lead One"])
         [(label, function_key, payload)] = prepared.items
         self.assertEqual((label, function_key), ("DEMO week of 2026-11-16", "SaveApprobation"))
         self.assertEqual(payload, {
@@ -70,8 +70,8 @@ class Submission(SubmitCase):
 
     def test_exactly_one_team_lead_other_than_the_user_is_needed(self):
         for teams, reason in (
-                ([], "DEMO: expected one team lead as reviewer, found 0"),
-                ([LEAD, {**LEAD, "responsable": "acc-lead-2"}], "DEMO: expected one team lead as reviewer, found 2"),
+                ([], "DEMO: expected one team lead, found 0"),
+                ([LEAD, {**LEAD, "responsable": "acc-lead-2"}], "DEMO: expected one team lead, found 2"),
                 ([{**LEAD, "responsable": "acc-me"}],
                  "DEMO: you are the team lead: your own week is submitted in MyTime itself")):
             self.app.teams_by_project["DEMO"] = teams
@@ -81,17 +81,17 @@ class Submission(SubmitCase):
         """Seen live: a team whose lead is an email address."""
         self.app.teams_by_project["DEMO"] = [{**LEAD, "responsable": "lead@example.test"}]
         self.assertEqual(self.refused(), [
-            "DEMO: MyTime gives no account for the team lead it records (lead@example.test), so there is no "
-            "reviewer to send to: submit this week in MyTime itself, or ask for the team's lead to be corrected"])
+            "DEMO: MyTime gives no account for the team lead it records (lead@example.test), so there is "
+            "nobody to send to: submit this week in MyTime itself, or ask for the team's lead to be corrected"])
 
-    def test_two_teams_with_the_same_lead_are_one_reviewer(self):
+    def test_two_teams_with_the_same_lead_are_one_team_lead(self):
         self.app.teams_by_project["DEMO"] = [LEAD, {**LEAD, "nom": "Team B"}]
         self.assertEqual(len(self.prepare().items), 1)
 
     def test_one_refused_project_refuses_the_whole_week_before_any_write(self):
         self.two_projects()
         self.app.teams_by_project["OPS"] = []
-        self.assertEqual(self.refused(), ["OPS: expected one team lead as reviewer, found 0"])
+        self.assertEqual(self.refused(), ["OPS: expected one team lead, found 0"])
 
     def test_the_two_reads_of_the_week_must_agree(self):
         for rows in ([], self.app.entries[:4], self.app.entries + self.app.entries[:1]):

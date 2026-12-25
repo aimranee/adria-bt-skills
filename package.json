@@ -1,6 +1,6 @@
 {
   "name": "adria-bt",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Installs the adria-bt Claude Code plugin: skills for teams on Jira, Bitbucket and MyTime.",
   "license": "UNLICENSED",
   "private": true,
