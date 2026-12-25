@@ -1,0 +1,13 @@
+{
+  "name": "aimranee",
+  "owner": {
+    "name": "Aimrane Essakhi"
+  },
+  "plugins": [
+    {
+      "name": "adria-bt",
+      "source": ".",
+      "description": "Role-aware skills for teams on Jira, Bitbucket and MyTime: grill, spec, tickets, code, pull request, timesheet."
+    }
+  ]
+}
