@@ -1,5 +1,9 @@
 """adria: guarded Jira access for the adria-bt skills.
 
+  setup [PATH] [--set key=value ...] [--dry-run]   configure everything for a folder; asks only what it cannot infer
+  status [PATH]                                    what is configured for a folder and what is missing
+  auth open jira                                   open the page where the Jira API token is created
+  auth set jira --from-clipboard [--email E]       check the token on the clipboard, store it, clear the clipboard
   auth set jira [--email E] [--from-claude-json]   store the Jira API token (asked for, never echoed)
   auth status                                      check the stored token
   whoami                                           the Jira account in use
@@ -20,9 +24,10 @@ import json
 import os
 import sys
 
-from . import adf, config
+from . import adf, config, setup
 from .http import ApiError, Client
 from .jira import Jira, Refused
+from .mytime import MyTime, MyTimeError
 
 
 MINE_LIMIT = 100
@@ -33,13 +38,37 @@ def _jira(dry_run=False):
     return Jira(Client(config.site()["jira"]["site"], email, token), dry_run=dry_run)
 
 
+def _connect(dry_run=False):
+    """(Jira, MyTime) on the stored credentials; ConfigError when there are none yet."""
+    jira = _jira(dry_run)
+    return jira, MyTime(jira.client, config.site()["mytime"])
+
+
 def _name(user):
     return (user or {}).get("displayName", "-")
+
+
+def _save_protected(service, email, token):
+    """Store a token, after making sure the agent is denied the credentials file."""
+    how, text = setup.protect_credentials(setup.settings_path())
+    print(f"credentials protection: {text}" if how != "kept" else "credentials protection: on")
+    config.save_credentials(service, email, token)
 
 
 def cmd_auth_set(args):
     if args.service != "jira":
         raise config.ConfigError("only jira is supported for now")
+    if args.from_clipboard:
+        email = args.email or config.stored_email("jira") or setup.Git().user_email()
+        if not email:
+            raise config.ConfigError("no email known for the account: pass --email")
+        name, cleared = setup.store_token_from_clipboard(
+            setup.Clipboard(), email, lambda e, t: Jira(Client(config.site()["jira"]["site"], e, t)),
+            save=_save_protected)
+        print(f"stored the Jira token for {name}")
+        if not cleared:
+            print("could not clear the clipboard: clear it yourself")
+        return
     if args.from_claude_json:
         with open(os.path.expanduser("~/.claude.json"), encoding="utf-8") as f:
             env = json.load(f)["mcpServers"]["atlassian"]["env"]
@@ -48,8 +77,22 @@ def cmd_auth_set(args):
         email = args.email or input("Atlassian account email: ").strip()
         token = getpass.getpass("Jira API token (hidden): ").strip()
     me = Jira(Client(config.site()["jira"]["site"], email, token)).me()  # refuse to store a token that fails
-    config.save_credentials("jira", email, token)
+    _save_protected("jira", email, token)
     print(f"stored the Jira token for {me['displayName']}")
+
+
+def cmd_auth_open(args):
+    if args.service != "jira":
+        raise config.ConfigError("only jira is supported for now")
+    print(f"opening {setup.open_token_page()}")
+
+
+def cmd_setup(args):
+    print(setup.run(args.path, args.set, _connect, setup.Git(), dry_run=args.dry_run).render())
+
+
+def cmd_status(args):
+    print(setup.status(args.path, setup.Git()))
 
 
 def cmd_auth_status(args):
@@ -120,8 +163,17 @@ def cmd_ticket_move(args):
     print(f"dry run OK, {args.key} would move to {status}" if args.dry_run else f"{args.key} is in {status}")
 
 
+class _Parser(argparse.ArgumentParser):
+    """Usage errors exit 1, as documented; argparse's default 2 would read as "refused"."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: error: {message}", file=sys.stderr)
+        sys.exit(1)
+
+
 def _parser():
-    p = argparse.ArgumentParser(prog="adria", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = _Parser(prog="adria", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     groups = p.add_subparsers(dest="group", required=True)
 
     auth = groups.add_parser("auth").add_subparsers(dest="action", required=True)
@@ -129,10 +181,23 @@ def _parser():
     s.add_argument("service")
     s.add_argument("--email")
     s.add_argument("--from-claude-json", action="store_true")
+    s.add_argument("--from-clipboard", action="store_true")
     s.set_defaults(run=cmd_auth_set)
+    s = auth.add_parser("open")
+    s.add_argument("service")
+    s.set_defaults(run=cmd_auth_open)
     auth.add_parser("status").set_defaults(run=cmd_auth_status)
 
     groups.add_parser("whoami").set_defaults(run=cmd_whoami)
+
+    s = groups.add_parser("setup")
+    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(run=cmd_setup)
+    s = groups.add_parser("status")
+    s.add_argument("path", nargs="?", default=".")
+    s.set_defaults(run=cmd_status)
 
     project = groups.add_parser("project").add_subparsers(dest="action", required=True)
     s = project.add_parser("show")
@@ -173,7 +238,7 @@ def main(argv=None):
     except Refused as e:
         print("REFUSED, nothing written:\n  " + "\n  ".join(e.reasons))
         return 2
-    except (config.ConfigError, ApiError, OSError, KeyError, ValueError) as e:
+    except (config.ConfigError, ApiError, MyTimeError, OSError, KeyError, ValueError) as e:
         print(f"error: {e}")
         return 3
     return 0

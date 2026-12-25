@@ -1,8 +1,11 @@
 """An in-memory Jira behind the Client transport. Records every request; fails on any method but GET/POST."""
 import json
 import re
+from urllib.parse import parse_qs, urlparse
 
 from adria_bt.http import Client
+
+from .fake_mytime import GRAPHQL_PATH, TOKEN_PATH, FakeMyTime
 
 ME = "acc-me"
 PROJECT = {"key": "DEMO", "language": "en",
@@ -12,22 +15,49 @@ PROJECT = {"key": "DEMO", "language": "en",
                                     "repos": ["bitbucket.org/acme/demo-backend", "bitbucket.org/acme/demo-frontend"]}}}
 
 
-def _issue(kind="Story", level=0, status="To Do", assignee=ME, project="DEMO", sprints=None):
+def _issue(kind="Story", level=0, status="To Do", assignee=ME, project="DEMO", sprints=None,
+           summary=None, parent=None):
     return {"fields": {"issuetype": {"name": kind, "hierarchyLevel": level}, "status": {"name": status},
                        "assignee": {"accountId": assignee} if assignee else None,
-                       "project": {"key": project}, "issuelinks": [], "customfield_1": sprints}}
+                       "project": {"key": project}, "issuelinks": [], "customfield_1": sprints,
+                       "summary": summary, "parent": parent}}
+
+
+def _status(name, category):
+    return {"name": name, "statusCategory": {"key": category}}
+
+
+WORKFLOW = [_status("To Do", "new"), _status("In Progress", "indeterminate"),
+            _status("Validation", "indeterminate"), _status("Done", "done")]
 
 
 class FakeJira:
     def __init__(self):
         self.calls = []       # (method, path, body)
         self.sprints = [{"id": 7, "name": "Sprint 7", "state": "active"}]
-        self.issues = {"DEMO-1": _issue("Epic", 1), "DEMO-5": _issue(), "DEMO-6": _issue(assignee="acc-other")}
+        self.issues = {"DEMO-1": _issue("Epic", 1, summary="Demo-App epic"), "DEMO-5": _issue(),
+                       "DEMO-6": _issue(assignee="acc-other")}
         self.next_id = 100
+        # what the setup reads
+        self.mytime = FakeMyTime()
+        self.projects = ["DEMO", "OTHER"]
+        self.project_page = 50
+        self.fields = [{"id": "summary", "schema": {"type": "string"}},
+                       {"id": "customfield_1", "name": "Sprint",
+                        "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}]
+        self.workflow = list(WORKFLOW)
+        self.groups = {ME: ["demo-devs"]}
+        self.my_titles, self.project_titles = [], []
+        self.sprint_search_fails = False
+        self.reject_token = False
+
+    def add_ticket(self, key, summary, parent=None, project="DEMO", kind="Story", level=0):
+        self.issues[key] = _issue(kind, level, summary=summary, parent=parent, project=project)
 
     @property
     def writes(self):
-        return [(m, p, b) for m, p, b in self.calls if m != "GET" and p != "/rest/api/3/search/jql"]
+        reads = ("/rest/api/3/search/jql", TOKEN_PATH, GRAPHQL_PATH)  # POSTs that only read
+        return [(m, p, b) for m, p, b in self.calls if m != "GET" and p not in reads]
 
     def client(self):
         return Client("https://jira.test", "me@test", "token", transport=self._transport)
@@ -35,16 +65,36 @@ class FakeJira:
     def _transport(self, method, url, headers, data):
         path = url.replace("https://jira.test", "")
         body = json.loads(data) if data else None
+        mytime = self.mytime.handle(method, path, body)
+        if mytime is not None:
+            self.calls.append((method, path, body))
+            return mytime
         self.calls.append((method, path, body))
         assert method in ("GET", "POST"), f"unexpected {method} {path}"
         bare = path.split("?")[0]
+        query = parse_qs(urlparse(path).query)
         if bare == "/rest/api/3/myself":
+            if self.reject_token:
+                return 401, b'{"message": "Unauthorized"}'
             return self._ok({"accountId": ME, "displayName": "Me"})
         if bare == "/rest/api/3/project/DEMO":
             return self._ok({"issueTypes": [{"name": "Story", "hierarchyLevel": 0}, {"name": "Bug", "hierarchyLevel": 0},
                                             {"name": "Epic", "hierarchyLevel": 1}, {"name": "Sub-task", "hierarchyLevel": -1}]})
         if bare == "/rest/api/3/search/jql":
-            return self._ok({"issues": [{"key": "DEMO-5", "fields": {"customfield_1": self.sprints}}]})
+            return self._search(body["jql"], body.get("maxResults", 50))
+        if bare == "/rest/api/3/field":
+            return self._ok(self.fields)
+        if bare == "/rest/api/3/project/search":
+            start, size = int(query.get("startAt", ["0"])[0]), min(self.project_page, int(query.get("maxResults", ["50"])[0]))
+            page = self.projects[start:start + size]
+            return self._ok({"values": [{"key": k} for k in page], "isLast": start + size >= len(self.projects)})
+        if bare == "/rest/api/3/user":
+            who = query["accountId"][0]
+            assert query.get("expand") == ["groups"], path
+            return self._ok({"accountId": who, "groups": {"items": [{"name": n} for n in self.groups.get(who, [])]}})
+        m = re.fullmatch(r"/rest/api/3/project/([A-Z]+)/statuses", bare)
+        if m and m.group(1) in self.projects:
+            return self._ok([{"name": kind, "statuses": self.workflow} for kind in ("Story", "Bug", "Epic")])
         if bare == "/rest/api/3/issue" and method == "POST":
             key = f"DEMO-{self.next_id}"
             self.next_id += 1
@@ -58,13 +108,44 @@ class FakeJira:
         if m and m.group(1) in self.issues:
             issue = self.issues[m.group(1)]
             if not m.group(2):
-                return self._ok(issue)
+                return self._ok(self._shown(m.group(1)))
             targets = {"11": "To Do", "21": "In Progress", "31": "Done", "41": "Validation"}
             if method == "GET":
-                return self._ok({"transitions": [{"id": i, "to": {"name": n}} for i, n in targets.items()]})
+                categories = {"To Do": "new", "In Progress": "indeterminate", "Validation": "indeterminate", "Done": "done"}
+                return self._ok({"transitions": [{"id": i, "to": {"name": n, "statusCategory": {"key": categories[n]}}}
+                                                 for i, n in targets.items()]})
             issue["fields"]["status"]["name"] = targets[body["transition"]["id"]]
             return 204, b""
         return 404, b'{"errorMessages": ["not found"]}'
+
+    def _shown(self, key):
+        f = dict(self.issues[key]["fields"])
+        parent = f.get("parent")
+        if parent:
+            p = self.issues[parent]["fields"]
+            f["parent"] = {"key": parent, "fields": {"summary": p["summary"], "issuetype": p["issuetype"]}}
+        return {"key": key, "fields": f}
+
+    def _search(self, jql, limit):
+        keys = re.search(r"key in \(([^)]*)\)", jql)
+        if keys:
+            wanted = [k.strip() for k in keys.group(1).split(",")]
+            missing = [k for k in wanted if k not in self.issues]
+            if missing:  # the real Jira fails the whole query on one unknown key
+                return 400, json.dumps({"errorMessages": [f"An issue with key '{missing[0]}' does not exist"]}).encode()
+            return self._ok({"issues": [self._shown(k) for k in wanted]})
+        if "openSprints()" in jql:
+            if self.sprint_search_fails:
+                return 400, b'{"errorMessages": ["no sprint field"]}'
+            issues = [{"key": "DEMO-5", "fields": {"customfield_1": self.sprints}}] if self.sprints else []
+            return self._ok({"issues": issues})
+        if "issuetype in (" in jql:
+            return self._ok({"issues": [{"key": k, "fields": {"summary": v["fields"]["summary"]}}
+                                        for k, v in self.issues.items() if v["fields"]["issuetype"]["hierarchyLevel"] == 1]})
+        if "ORDER BY created" in jql:
+            titles = self.my_titles if "currentUser()" in jql else self.project_titles
+            return self._ok({"issues": [{"key": f"DEMO-{i}", "fields": {"summary": t}} for i, t in enumerate(titles)][:limit]})
+        raise AssertionError(f"fake has no answer for {jql}")
 
     @staticmethod
     def _ok(payload):

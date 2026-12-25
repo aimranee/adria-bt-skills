@@ -13,12 +13,17 @@ Milestone 1 of 6: the CLI core. The skills come next. The design, the build orde
 Python 3, standard library only.
 
 ```
-python cli/adria.py auth set jira            # store your Jira API token
+python cli/adria.py auth open jira           # open the page where the API token is created
+python cli/adria.py auth set jira --from-clipboard   # check the copied token, store it, clear the clipboard
+python cli/adria.py setup [PATH] [--dry-run] # configure a product folder from Jira, MyTime and git history
+python cli/adria.py status [PATH]            # what is configured for the folder, what is missing
 python cli/adria.py project show             # project and module for the current folder
 python cli/adria.py ticket mine              # my open tickets
 python cli/adria.py ticket create PLAN.json --dry-run
 python cli/adria.py ticket move KEY doing --dry-run
 ```
+
+`setup` works everything out itself and asks only what it cannot infer: the answers go back as `--set key=value`. `bin/adria` and `bin/adria.cmd` run the same CLI as a plain `adria` command. MyTime is only ever read.
 
 Every write command has `--dry-run`, which prints the exact requests and sends none. The CLI refuses to create epics or sub-tasks, to move a ticket it does not own, to move anything to done, and to update or delete anything.
 

@@ -4,8 +4,10 @@ Every rule here is checked before anything is sent. A plan that breaks a rule is
 """
 import json
 import re
+from urllib.parse import quote
 
 from . import adf
+from .http import ApiError
 
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")
 MOVABLE_STAGES = ("doing", "review")
@@ -14,7 +16,11 @@ ALLOWED_WRITES = (re.compile(r"^/rest/api/3/issue$"),
                   re.compile(r"^/rest/api/3/issueLink$"),
                   re.compile(r"^/rest/api/3/issue/[A-Z][A-Z0-9]+-\d+/transitions$"))
 EPIC_LEVEL = 1
+DONE_CATEGORY = "done"
 SUMMARY_MAX = 255
+SPRINT_FIELD_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
+KEYS_PER_SEARCH = 50
+TICKET_FIELDS = ["summary", "project", "issuetype", "parent"]
 
 
 class Refused(Exception):
@@ -59,6 +65,84 @@ class Jira:
         """{issue type name: hierarchy level}. 1 is an epic, 0 a standard ticket, -1 a sub-task."""
         types = self.client.request("GET", f"/rest/api/3/project/{project_key}").get("issueTypes", [])
         return {t["name"]: t.get("hierarchyLevel", 0) for t in types}
+
+    # ---------- reads used by setup ----------
+
+    def project_keys(self):
+        """The keys of every project the account can see."""
+        found, start = set(), 0
+        while True:
+            page = self.client.request("GET", f"/rest/api/3/project/search?startAt={start}&maxResults=50")
+            values = page.get("values", [])
+            found.update(v["key"] for v in values)
+            if page.get("isLast", True) or not values:
+                return found
+            start += len(values)
+
+    def sprint_field_id(self):
+        fields = self.client.request("GET", "/rest/api/3/field")
+        return next((f["id"] for f in fields if (f.get("schema") or {}).get("custom") == SPRINT_FIELD_SCHEMA), None)
+
+    def project_statuses(self, key):
+        """[{name, category}] over the project's standard ticket types, in the order Jira lists them.
+        category is new, indeterminate or done."""
+        levels = self.issue_type_levels(key)
+        per_type = self.client.request("GET", f"/rest/api/3/project/{key}/statuses")
+        standard = [t for t in per_type if levels.get(t["name"]) == 0] or per_type
+        found = {}
+        for kind in standard:
+            for s in kind.get("statuses", []):
+                found.setdefault(s["name"], s["statusCategory"]["key"])
+        return [{"name": n, "category": c} for n, c in found.items()]
+
+    def groups_of(self, account_id):
+        user = self.client.request("GET", f"/rest/api/3/user?accountId={quote(account_id)}&expand=groups")
+        return [g["name"] for g in (user.get("groups") or {}).get("items", [])]
+
+    def uses_sprints(self, key, sprint_field):
+        """True when the project has open sprints right now."""
+        if not sprint_field:
+            return False
+        try:
+            return bool(self.search(f"project = {key} AND sprint in openSprints()", [sprint_field], 1))
+        except ApiError as e:
+            if e.status == 400:  # the project has no sprint field in its JQL
+                return False
+            raise
+
+    def recent_summaries(self, key, mine, limit=30):
+        who = "assignee = currentUser() AND " if mine else ""
+        issues = self.search(f"project = {key} AND {who}summary is not EMPTY ORDER BY created DESC", ["summary"], limit)
+        return [i["fields"]["summary"] for i in issues]
+
+    def open_epics(self, key, limit=15):
+        """[(key, summary)] of the project's epics that are not done."""
+        names = [n for n, level in self.issue_type_levels(key).items() if level == EPIC_LEVEL]
+        if not names:
+            return []
+        kinds = ", ".join(json.dumps(n) for n in names)
+        issues = self.search(f"project = {key} AND issuetype in ({kinds}) AND statusCategory != Done "
+                             "ORDER BY created DESC", ["summary"], limit)
+        return [(i["key"], i["fields"]["summary"]) for i in issues]
+
+    def tickets(self, keys):
+        """[{key, fields}] for the keys that exist. A key list is one search per 50 keys; Jira fails the whole
+        search when one key does not exist, so that batch is read key by key and the missing ones skipped."""
+        found = []
+        for i in range(0, len(keys), KEYS_PER_SEARCH):
+            batch = keys[i:i + KEYS_PER_SEARCH]
+            try:
+                found.extend(self.search(f'key in ({", ".join(batch)})', TICKET_FIELDS, len(batch)))
+            except ApiError as e:
+                if e.status != 400:
+                    raise
+                for key in batch:
+                    try:
+                        found.append({"key": key, **self.issue(key, ",".join(TICKET_FIELDS))})
+                    except ApiError as one:
+                        if one.status not in (400, 404):
+                            raise
+        return found
 
     def active_sprint(self, cfg):
         """-> (id, name) of the project's single active sprint, None when it does not use sprints."""
@@ -206,6 +290,12 @@ class Jira:
         match = next((t for t in transitions if t["to"]["name"].lower() == target.lower()), None)
         if match is None:
             raise Refused(f'{key}: no transition to {target!r} from {f["status"]["name"]!r}')
+        # Whatever the project file says, nothing is ever moved into the done category.
+        category = (match["to"].get("statusCategory") or {}).get("key")
+        if category is None:
+            raise Refused(f"{key}: cannot tell the category of status {target!r}; refusing to move it")
+        if category == DONE_CATEGORY:
+            raise Refused(f"{key}: {target!r} is in the done category; nothing is moved to done")
         self._write(f"/rest/api/3/issue/{key}/transitions", {"transition": {"id": match["id"]}})
         if self.dry_run:
             return target

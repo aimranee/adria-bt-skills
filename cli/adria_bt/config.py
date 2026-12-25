@@ -34,6 +34,17 @@ def site():
     return _load(ROOT / "config" / "site.json")
 
 
+def read_json(path):
+    """The JSON file's content, {} when it does not exist."""
+    return _load(path) if Path(path).exists() else {}
+
+
+def write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 # ---------- credentials ----------
 
 def credentials(service):
@@ -42,6 +53,13 @@ def credentials(service):
     if not entry:
         raise ConfigError(f"no {service} credentials; run: adria auth set {service}")
     return entry["email"], entry["token"]
+
+
+def stored_email(service):
+    """The email stored for a service, None when there is none. Never the token."""
+    path = home() / "credentials.json"
+    entry = _load(path).get(service) if path.exists() else None
+    return (entry or {}).get("email")
 
 
 def save_credentials(service, email, token):

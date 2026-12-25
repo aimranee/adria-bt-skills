@@ -132,6 +132,29 @@ class Move(unittest.TestCase):
         self.refused("DEMO-6", "doing", "not assigned to you")
         self.refused("DEMO-1", "doing", "epics are never moved")
 
+    def test_nothing_moves_to_done_even_when_a_hand_edited_project_file_maps_a_stage_to_it(self):
+        for stage in ("doing", "review"):
+            cfg = copy.deepcopy(PROJECT)
+            cfg["stages"][stage] = "Done"
+            self.refused_cfg(cfg, "DEMO-5", stage, "done category")
+        self.assertEqual(self.fake.issues["DEMO-5"]["fields"]["status"]["name"], "To Do")
+
+    def test_a_transition_whose_target_category_is_unknown_is_refused(self):
+        original = self.fake._ok
+        def without_category(payload):
+            if isinstance(payload, dict) and "transitions" in payload:
+                for t in payload["transitions"]:
+                    t["to"].pop("statusCategory")
+            return original(payload)
+        self.fake._ok = without_category
+        self.refused("DEMO-5", "doing", "category")
+
+    def refused_cfg(self, cfg, key, stage, text):
+        with self.assertRaises(Refused) as ctx:
+            self.jira.move(cfg, key, stage)
+        self.assertIn(text, str(ctx.exception))
+        self.assertEqual(self.fake.writes, [])
+
     def test_refuses_a_ticket_from_another_project(self):
         self.fake.issues["DEMO-5"]["fields"]["project"]["key"] = "OTHER"
         self.refused("DEMO-5", "doing", "is not in DEMO")
