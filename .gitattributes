@@ -1,0 +1,4 @@
+* text=auto
+bin/adria text eol=lf
+*.sh text eol=lf
+*.cmd text eol=crlf
