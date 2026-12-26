@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/demo.svg" alt="adria-bt in four steps: install, set up, turn an idea into Jira tickets, then take a ticket from its branch to the pull request and the timesheet" width="560">
+  <img src="assets/demo.svg" alt="adria-bt in a terminal, four real examples: creating the tickets of a spec in Jira, starting a ticket from a client's branch, opening its pull request, and filling the timesheet" width="560">
 </p>
 
 # Skills For Adria-bt Real Engineers
