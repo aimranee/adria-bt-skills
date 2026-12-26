@@ -12,6 +12,19 @@ Both axes run as **parallel sub-agents** so they don't pollute each other's cont
 
 Speak to the user, and write the report, in the language the user writes in, French or English.
 
+## Asking the user
+
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
+
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+
+If the tool is not available, ask in plain text with numbered options.
+
 ## Process
 
 ### 1. Pin the repositories and the fixed point
@@ -39,7 +52,7 @@ Unless the ticket is already in the conversation, read it with `adria ticket get
 
 The ticket sets the scope. A spec usually covers several tickets, so it explains what this ticket means; a requirement of the spec that this ticket does not ask for is not missing from this branch.
 
-If neither is found, ask the user where the spec is. If they say there isn't one, skip the Spec axis and report "no spec available".
+If neither is found, look for the ticket before asking. When `adria context --json` gives `ready` as true, run `adria ticket mine --project <project.key>` and ask which ticket this is, offering those whose status is `project.stages.doing` and recommending the one whose title matches the branch name or the commits. Read the one they pick as above. When `ready` is false, `adria` fails or no ticket fits, ask the user where the spec is. If they say there isn't one, skip the Spec axis and report "no spec available".
 
 ### 3. Identify the standards sources
 

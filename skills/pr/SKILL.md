@@ -12,13 +12,17 @@ Run `adria <args>` from the product folder. If `adria` is not found, run `python
 
 ## Asking the user
 
-One question, one answer, then the next, in the user's language. Word it so "yes" accepts the recommendation (in French, `Recommandation :`):
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
 
-```
-**<question>**
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+- **Approving a write**: show in full what will be written, then ask, with its count or target in the question. The first option is the write in plain words ("Write 8 entries"), the second is not doing it. Only the first option, or an explicit yes, goes on. Any other typed text is a change to make or a new question: deal with it, show the result, then ask again. A change is never an approval.
 
-Recommended: <answer>, <why, in a few words>
-```
+If the tool is not available, ask in plain text with numbered options.
 
 ## 1. See what is ready
 
@@ -26,8 +30,9 @@ Run `adria context --json`. When `ready` is false, show the user each entry of `
 
 Run `git -C "<folder>" fetch origin` in each repository (the product folder itself or its immediate sub-folders), then `adria pr link`, with `--ticket <KEY>` when the user passed a key and `--base <name>` when they named a destination. For each work branch it prints `<repository>: <branch> -> <base>`, then the `ticket:`, `title:`, `open:` and `pushed:` lines. On `nothing to open`, say so, propose `/adria-bt:start`, and stop. When it lacks something, get it and run it again with every option so far:
 
-- `ticket: no <project.key> key in the branch name`: ask which ticket this is, offering those from `adria ticket mine --project <project.key>` whose status is `project.stages.doing`. Recommend the one the branch's commits name, else the first. Then `--ticket <KEY>`.
-- A `missing:` line for the sprint: ask for its number, then `--sprint <N>`. `no base branch is found`: ask for it, then `--base <name>`.
+- `ticket: no <project.key> key in the branch name`: ask which ticket this is, offering those from `adria ticket mine --project <project.key>` whose status is `project.stages.doing`. Recommend the one the branch's commits name, else the first, as the most recently updated. Then `--ticket <KEY>`.
+- A `missing:` line for the sprint: run `adria sprint active <project.key>`, which prints `<name> (<id>)`, then ask for the number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then `--sprint <N>`.
+- `no base branch is found`: list the remote branches with `git -C "<folder>" branch -r` and ask which one the work goes into, recommending one only when its name makes it plain. With none to offer, ask for the name. Then `--base <name>`, without `origin/`.
 - `no commit template stored`: suggest `/adria-bt:setup`, and stop.
 
 One run is about one ticket. When the branches carry different keys, ask which one. `--ticket` puts its key on every repository, so leave out any whose branch or commits name another ticket. In each one left:
@@ -62,7 +67,7 @@ Write one description per repository, in `ticket.language`, with this template:
 
 In French: `## Résumé`; `## Preuves` with `**Avant :**` and `**Après :**`; `## Risques du merge` with `**Retour arrière :**` (`simple` or `difficile`) and `**Périmètre touché :**`.
 
-- **Summary**: skip preambles and keep it brief. The reviewer has the diff, so explain what it does not show instead of going file by file. The view is a few lines of pseudocode, a call tree or a `diff` sketch, as text in a fenced block, because that reads the same everywhere.
+- **Summary**: skip preambles and keep it brief. The reviewer has the diff, so explain what it does not show instead of going file by file. What changed picks the view: pseudocode for logic, a call tree for control flow, a component tree for UI structure, a short file tree for a reorganisation, or a `diff` sketch of any of these when the shape around the change already exists. One is usually enough, next to the sentence it supports, with only the calls or files that matter, as text in a fenced block, because that reads the same everywhere.
 - **Evidence**: real output you got, trimmed to the lines that matter, with the command that gave it. Leave out **Before** when you have not seen the old behaviour fail. For a visual change, ask the user to add a screenshot when they paste.
 - **Merge Danger**: a two-way door is cheap to roll back. A data migration, a deletion or a changed public contract is one-way. When the ticket spans several repositories, name the other pull request and say which must be merged first.
 
@@ -70,7 +75,7 @@ In French: `## Résumé`; `## Preuves` with `**Avant :**` and `**Après :**`; `#
 
 Go by each `pushed:` line. `yes`: nothing to push there; when all say so, go to step 4. When it says the remote has commits this clone does not, show the line; if it also says `pull or rebase first`, stop, since the push would be rejected.
 
-For the others, show each repository, its branch and the commits that will go up. Ask once whether to push, recommending yes. Only on a yes, run `git push -u origin <branch>` in each, with the branch named in full. Push only the ticket's branch, never the base, and never with force: others may already have the remote commits.
+For the others, show each repository, its branch and the commits that will go up. Ask once whether to push, recommending it, with the number of commits and each branch in the question. Only once approved, run `git push -u origin <branch>` in each, with the branch named in full. Push only the ticket's branch, never the base, and never with force: others may already have the remote commits.
 
 When a push is rejected, show git's message as it is, say which repositories were pushed, and stop. How to reconcile the branch is the user's decision.
 
@@ -82,11 +87,11 @@ Say plainly that the link opens Bitbucket's form with the branches chosen, but t
 2. The title from the `title:` line, in its own code block.
 3. The description, in its own code block, fenced with four backticks so the blocks inside it stay intact.
 
-Ask the user to reply "done" once the pull request is open, or all of them when there are several. Wait for that reply.
+Then ask, in plain text, to reply "done" once the pull request is open, or all of them when there are several. This one is not a choice to select: the user is copying the text above, and a selection dialog could hide it. Wait for that reply.
 
 ## 5. Offer the move to `review`
 
-Once the user says it is open, run `adria ticket move <KEY> review --dry-run`. When it says the ticket is already there, tell the user and go to step 6. Otherwise show the `would move to` line and ask whether to move it, recommending yes, so the team knows it is waiting for them. Only on a yes, run `adria ticket move <KEY> review`.
+Once the user says it is open, run `adria ticket move <KEY> review --dry-run`. When it says the ticket is already there, tell the user and go to step 6. Otherwise show the `would move to` line and ask whether to move it, recommending it, so the team knows it is waiting for them. Only once approved, run `adria ticket move <KEY> review`.
 
 - **Exit 2 or 3**, on the dry run or the real call: nothing was written. Show the reason as it is, and leave the move to the user in Jira.
 - **Exit 4**: the move was sent and its result is not certain. Show the output and ask the user to look at the ticket in Jira. Do not send it again.

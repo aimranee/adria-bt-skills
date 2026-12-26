@@ -12,13 +12,17 @@ Run `adria <args>` from the product folder. If `adria` is not found, run `python
 
 ## Asking the user
 
-One question, one answer, then the next, in the user's language. Word it so "yes" accepts the recommendation (in French, `Recommandation :`):
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
 
-```
-**<question>**
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+- **Approving a write**: show in full what will be written, then ask, with its count or target in the question. The first option is the write in plain words ("Write 8 entries"), the second is not doing it. Only the first option, or an explicit yes, goes on. Any other typed text is a change to make or a new question: deal with it, show the result, then ask again. A change is never an approval.
 
-Recommended: <answer>, <why, in a few words>
-```
+If the tool is not available, ask in plain text with numbered options.
 
 ## 1. Find the ticket and its branch
 
@@ -26,7 +30,7 @@ Run `adria context --json`. When `ready` is false, show the user each entry of `
 
 Read the current branch of each repository with `git -C "<folder>" branch --show-current`; the repositories are the product folder itself or its immediate sub-folders. When all of them are on `develop`, `main` or `master`, say so, propose `/adria-bt:start`, with the key if the user passed one, and stop.
 
-The ticket is the key the user passed, else the `<project.key>-<number>` in those branch names; when they carry different keys, ask which one. Many repositories name branches without a key. In that case, ask which ticket this is, offering those from `adria ticket mine --project <project.key>` whose status is `project.stages.doing`, and recommend the one whose title matches the branch name, else the first.
+The ticket is the key the user passed, else the `<project.key>-<number>` in those branch names; when they carry different keys, ask which one. Many repositories name branches without a key. In that case, ask which ticket this is, offering those from `adria ticket mine --project <project.key>` whose status is `project.stages.doing`, and recommend the one whose title matches the branch name, else the first, as the most recently updated.
 
 Work happens only in the repositories on the ticket's branch: the current branch carries the whole key, or it has no key and is the name `adria branch <KEY>` prints for that repository. For a branch with no key and another name, ask whether it is this ticket's, recommending what its name and commits suggest. When no repository is on the ticket's branch, say which branch each is on, propose `/adria-bt:start <KEY>`, and stop. If the work later turns out to need a repository that is not on the ticket's branch, tell the user and propose the same command before changing anything there.
 
@@ -62,12 +66,12 @@ Then run the full test suite of each repository you changed, once, on the final 
 
 Group the work into one commit per coherent change. For each one:
 
-1. Get the subject from `adria commit message <KEY> --summary "<summary>"`, which prints one `<repository>: <subject>` line each, from the stored conventions. Old commits are a poor model: they often break them. On a `missing:` line, ask for the sprint number and run it again with `--sprint <N>`. On `no commit template stored` for a repository you changed, suggest `/adria-bt:setup`, and stop.
-2. List the files by name, leaving out anything the ticket did not need: local settings, `.scratch/`, changes that were there before you. Run `git diff --cached --name-only` too: a file already staged that is not part of this change is named to the user as left out, and stays staged. A file from the list kept in step 3 that the ticket also changed is marked "also holds changes that were there before", because the whole file goes in: the user can say no and sort it out first.
+1. Get the subject from `adria commit message <KEY> --summary "<summary>"`, which prints one `<repository>: <subject>` line each, from the stored conventions. Old commits are a poor model: they often break them. On a `missing:` line, run `adria sprint active <project.key>`, which prints `<name> (<id>)`, then ask for the sprint number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then run `adria commit message` again with `--sprint <N>`. On `no commit template stored` for a repository you changed, suggest `/adria-bt:setup`, and stop.
+2. List the files by name, leaving out anything the ticket did not need: local settings, `.scratch/`, changes that were there before you. Run `git diff --cached --name-only` too: a file already staged that is not part of this change is named to the user as left out, and stays staged. A file from the list kept in step 3 that the ticket also changed is marked "also holds changes that were there before", because the whole file goes in: the user can decline and sort it out first.
 
-Show every planned commit together: repository, branch, message, files. Under them, list in a line each the choices you made that the ticket does not settle, such as the quoting style or the line endings of a file, so that the user's yes covers them too. Ask once whether to commit them, recommending yes. When the user rewrites a message, run `adria commit check --message "<message>" "<folder>"`, with the folder of that one repository, and show any `warning:` line before going on.
+Show every planned commit together: repository, branch, message, files. Under them, list in a line each the choices you made that the ticket does not settle, such as the quoting style or the line endings of a file, so that the approval covers them too. Ask once whether to commit them, recommending it. The question gives the number of commits, the ticket's key, each repository with its branch, those choices, and any file that also holds changes that were there before. When the user rewrites a message, run `adria commit check --message "<message>" "<folder>"`, with the folder of that one repository, show the commits again with any `warning:` line, and ask again.
 
-Only on a yes, check that the branch is still the ticket's, then `git add` the new files by name and run `git commit -m "<message>" -- <files>` with the approved message and every file of the approved list. Naming the files after `--` matters: without them, git also commits whatever the user had staged. The plugin's hook checks that form by itself and only warns, in a note next to the command: show the user what it says. When one of the repository's own hooks refuses the commit, fix the cause and commit again, without bypassing the hook. If that fix changes the listed files, show the difference and ask again.
+Only once approved, check that the branch is still the ticket's, then `git add` the new files by name and run `git commit -m "<message>" -- <files>` with the approved message and every file of the approved list. Naming the files after `--` matters: without them, git also commits whatever the user had staged. The plugin's hook checks that form by itself and only warns, in a note next to the command: show the user what it says. When one of the repository's own hooks refuses the commit, fix the cause and commit again, without bypassing the hook. If that fix changes the listed files, show the difference and ask again.
 
 ## 6. Next
 
@@ -79,6 +83,6 @@ Report against the acceptance criteria, one line each. This is the one place the
 Add, in a line each, the final test result and only those remarks outside the ticket that someone has to act on. Nothing else. Then propose the next step and stop, as a bulleted list:
 
 - `/adria-bt:pr <KEY>` pushes the branch and prepares the pull request.
-- `/adria-bt:implement <KEY>` picks up what is left. Offer it only when a criterion is not built, and then add one `Recommended:` line naming one of the two, with the reason in a few words.
+- `/adria-bt:implement <KEY>` picks up what is left. Offer it only when a criterion is not built, and then add one `Recommended:` line (`Recommandation :` in French) naming one of the two, with the reason in a few words.
 
 Tell the user to start it by typing the command: a "yes" starts nothing.

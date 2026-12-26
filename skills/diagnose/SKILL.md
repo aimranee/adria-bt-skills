@@ -15,6 +15,19 @@ Before the first run, note the output of `git status --porcelain --ignored`: Pha
 
 **Trial changes** go on a copy outside the repository. When the code only runs in place, edit it there and undo it by reversing that edit, and only in a file with no uncommitted changes. `git restore`, `git checkout` and `git stash` would take the user's own work with them.
 
+## Asking the user
+
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
+
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+
+If the tool is not available, ask in plain text with numbered options.
+
 ## The bug's ticket
 
 When the bug has a ticket, its description is the reported symptom. If it is not already in the conversation, take the key the user gave, else the one in the current branch name, and run `adria ticket get <KEY>`. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" ticket get <KEY>` instead.
@@ -44,7 +57,7 @@ Spend disproportionate effort here. **Be aggressive. Be creative. Refuse to give
 7. **Property / fuzz loop.** If the bug is "sometimes wrong output", run 1000 random inputs and look for the failure mode.
 8. **Bisection harness.** If the bug appeared between two known states (commit, dataset, version), automate "boot at state X, check, repeat" so you can `git bisect run` it. Bisecting checks out one commit after another, so run it in a separate worktree (`git worktree add --detach <temporary folder>`) or a clone, never in the user's own checkout, and remove it at the end.
 9. **Differential loop.** Run the same input through old-version vs new-version (or two configs) and diff outputs.
-10. **Human-in-the-loop script.** Last resort. If a human must click, drive _them_ with [scripts/hitl-loop.template.sh](scripts/hitl-loop.template.sh) so the loop is still structured. Copy it to the system temp folder, edit the steps, and give the user the command to run in their own terminal, because it waits for their keyboard. It saves the answers to a file, whose path it prints: read that file when they say they are done.
+10. **Human-in-the-loop script.** Last resort. If a human must click, drive _them_ with [scripts/hitl-loop.template.sh](scripts/hitl-loop.template.sh) so the loop is still structured. Copy it to the system temp folder, edit the steps, and give the user the command to run in their own terminal, because it waits for their keyboard. Then ask whether it has finished, with "Done" and "I need help" as the options and the command in the question. It saves the answers to a file, whose path it prints: read that file on "Done".
 
 Aim loops at your own machine. Ask the user before pointing one at a shared environment: a loop repeats, and other people's data and work are on the other end.
 
@@ -66,7 +79,7 @@ The goal is not a clean repro but a **higher reproduction rate**. Loop the trigg
 
 ### When you genuinely cannot build a loop
 
-Stop and say so explicitly. List what you tried. Ask the user for: (a) access to whatever environment reproduces it, (b) a redacted captured artifact (HAR file, log dump, core dump, screen recording with timestamps), or (c) permission to add temporary production instrumentation. Do **not** proceed to hypothesise without a loop.
+Stop and say so explicitly. List what you tried. Ask the user which of these they can give: (a) access to whatever environment reproduces it, (b) a redacted captured artifact (HAR file, log dump, core dump, screen recording with timestamps), or (c) permission to add temporary production instrumentation. Do **not** proceed to hypothesise without a loop.
 
 ### Completion criterion: a tight loop that goes red
 
@@ -109,7 +122,7 @@ Each hypothesis must be **falsifiable**: state the prediction it makes.
 
 If you cannot state the prediction, the hypothesis is a vibe: discard or sharpen it.
 
-**When testing them is slow or costly, show the ranked list and ask whether to start with the first**, recommending yes, then wait. The user often has domain knowledge that re-ranks instantly ("we just deployed a change to #3"), or knows hypotheses they've already ruled out. When testing is quick, test without asking.
+**When testing them is slow or costly, show the ranked list and ask which to test first**, recommending the top one, then wait. The user often has domain knowledge that re-ranks instantly ("we just deployed a change to #3"), or knows hypotheses they've already ruled out. When testing is quick, test without asking.
 
 ## Phase 4: Instrument
 

@@ -14,13 +14,17 @@ MyTime is slow: a week view can take over a minute. Give `mytime week`, `log` an
 
 ## Asking the user
 
-One question, one answer, then the next, in the user's language. Word it so "yes" accepts the recommendation (in French, `Recommandation :`):
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
 
-```
-**<question>**
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+- **Approving a write**: show in full what will be written, then ask, with its count or target in the question. The first option is the write in plain words ("Write 8 entries"), the second is not doing it. Only the first option, or an explicit yes, goes on. Any other typed text is a change to make or a new question: deal with it, show the result, then ask again. A change is never an approval.
 
-Recommended: <answer>, <why, in a few words>
-```
+If the tool is not available, ask in plain text with numbered options.
 
 ## 1. Read the context
 
@@ -40,7 +44,7 @@ No gap left to fill: say so, with one line per week, submitted or not, naming th
 
 ## 3. Find what the days were spent on
 
-Look before asking:
+Look before asking. A day the user has already explained, such as "I was on leave", skips the commit search and the working-days question below.
 
 1. **Commits.** In each repository (the product folder itself or its immediate sub-folders), take the email from `git -C "<folder>" config user.email`, then run `git -C "<folder>" log --all --author="<email>" --since="<first gap> 00:00" --until="<last gap> 23:59" --date=short --format="%ad %S %s"`. The ticket key is in the subject or in the branch (`%S`). No commit at all: try the user's name, in case they commit under another address.
 2. **Entries already logged** on the days around the gap, in the output of step 2.
@@ -48,9 +52,18 @@ Look before asking:
 
 Run `adria ticket get <KEY>` on each ticket you plan to use, except a stored leave ticket. MyTime entries are refused on a ticket whose assignee is not the user. For a sub-task, use its parent Story when that one is the user's.
 
-Show one list, a line per day to fill: the date, the hours missing, the holiday if any, then the tickets found and what points to them, or "nothing found". Today is on it even when the day is not over; say so. Only then ask what no evidence shows: "Were all of these ordinary working days, with no leave, sick day or travel?" Recommend yes, naming the public holiday as the exception when there is one. On a no, ask which days and what they were. When a gap has a holiday marked `(estimated)`, ask next whether that day really was the holiday.
+Show one list, a line per day to fill: the date, the hours missing, the holiday if any, then the tickets found and what points to them, or "nothing found". Today is on it even when the day is not over; say so. Only then ask what no evidence shows: "Were all of these ordinary working days, with no leave, sick day or travel?", with the dates. The options are "All working days", recommended, naming the public holiday as the exception when there is one, and "Some were not": then ask which days and what they were. When a gap has a holiday marked `(estimated)`, ask next whether that day really was the holiday.
 
-**Leave tickets.** Holidays, vacation, sick days and travel go on shared tickets, and a public holiday needs its 8 hours too. Run `adria mytime leave` when one is needed. If the kind you need is `not set`, name that kind alone, not the whole output, and ask for its key without a recommendation, since you cannot know it: a colleague or last month's timesheet has it. Say in the question itself that without the key that day is left out and the other days go on, so the user knows that not having it is a fine answer. When step 2 shows entries of type `HORS_PRODUCTION` or `DEPLACEMENT`, list their tickets as a hint. Store the answer with `adria mytime leave <holiday|vacation|sick|travel>=<KEY>` and show the title it prints, so a wrong key is noticed. If the user does not have the key, leave those days out and go on.
+**Leave tickets.** Leave and travel go on shared tickets, stored by kind, and a public holiday needs its 8 hours too. Take the kind from the user's words: `holiday` (public holiday, jour férié), `vacation` (annual leave, congé, vacances), `sick` (maladie, arrêt), `travel` (déplacement, mission) or `parental` (paternité, maternité). Days off that the user calls "holiday" in English are `vacation`. Within a vacation, a day the week view marks as a public holiday goes on the `holiday` ticket. Any other leave (bereavement, a medical visit, training) has no kind: leave that day out and say it must be logged in MyTime itself.
+
+Run `adria mytime leave` to see the stored tickets. When a kind you need is `not set`, run `adria mytime leave --find <kind>` before asking anything:
+
+- **One candidate**: ask whether to use it, recommending it, with its key and title in the question. The second option is "Leave that day out". The search goes by title and can miss a ticket, and an entry on the wrong one cannot be edited or deleted from here, so the user confirms it even when it is alone.
+- **Several**: ask which one, giving each option's key and title. Recommend one only for a reason you can give: step 2 shows entries of type `HORS_PRODUCTION` or `DEPLACEMENT` on it, or else it comes first and is the only one under an epic. Without such a reason, ask with no recommendation: travel tickets, for one, often differ by client or country.
+- **`only the first 100 matches were read`**: say in the question that there may be other tickets, and recommend none, even when one candidate is shown.
+- **None found, or the search fails**: name that kind alone and ask for its key without a recommendation, since you cannot know it: a colleague or last month's timesheet has it. Offer the tickets of any `HORS_PRODUCTION` or `DEPLACEMENT` entries of step 2 as a hint, two at most, then "Leave that day out"; with no such ticket, ask in plain text. Say in the question itself that without the key that day is left out and the other days go on, so the user knows that not having it is a fine answer.
+
+Store the key with `adria mytime leave <kind>=<KEY>` and show the title it prints, so a wrong key is noticed. If the user does not have the key, leave those days out and go on.
 
 ## 4. Propose the entries
 
@@ -63,7 +76,7 @@ Show one table: day, ticket and title, hours, office or remote, description. The
 - Office or remote follows what the user's logged entries show. With nothing to follow, write office.
 - **To confirm** marks each row that rests on no direct evidence: a day filled from the days around it, a place you assumed, today when it is not over.
 
-Then ask one question: are these entries right? Recommend yes, which also accepts the rows to confirm. Anything else is a change: apply it, show only the days that changed, and ask again.
+Then ask one question: are these entries right? It gives the number of entries, the total hours and each row to confirm. The options are "They are right", recommended, which also accepts the rows to confirm, and "Change something". Apply any change, show only the days that changed, and ask again.
 
 ## 5. Dry run, then write
 
@@ -77,26 +90,26 @@ Write the plan as UTF-8 JSON to `adria-mytime-<first date>.json` in a temporary 
 
 Run `adria mytime log "<plan>" --dry-run`.
 
-- **Exit 0**: keep the fingerprint from the `plan:` line. Show the entry lines as they are, then the `logged + planned = total` line of each day: the entry lines carry the budget line and the final type, which the table did not have and which are sent to MyTime. Only the `DRY-RUN` lines stay out. Ask for the go-ahead, recommending yes and saying that an entry cannot be edited or deleted from here.
+- **Exit 0**: keep the fingerprint from the `plan:` line. Show the entry lines as they are, then the `logged + planned = total` line of each day: the entry lines carry the budget line and the final type, which the table did not have and which are sent to MyTime. Only the `DRY-RUN` lines stay out. Ask whether to write them, recommending it. The question gives the number of entries and the total hours, and says that an entry cannot be edited or deleted from here.
 - **Exit 2**: nothing was written. Show the reasons, agree the change with the user, and run the dry run again. For `not assigned to you`, they pick another ticket or assign it to themselves in Jira. For a budget line reason, they set one in MyTime or pick another ticket. For `already submitted`, take that week out of the plan, as in step 2. For `could not check whether the week`, run the dry run again once, and stop if it says so again.
 
-Only on a yes, run `adria mytime log "<plan>" --approved <fingerprint>` and report the `written` lines and the `read back:` totals.
+Only once approved, run `adria mytime log "<plan>" --approved <fingerprint>` and report the `written` lines and the `read back:` totals.
 
-- **Exit 2 or 3**: nothing was written. Show the reason. On 2, such as a plan that changed since the dry run, run the dry run again, show it and ask again: the earlier yes was for what it showed then. On 3, stop: `the week is locked` means that week takes no more entries.
+- **Exit 2 or 3**: nothing was written. Show the reason. On 2, such as a plan that changed since the dry run, run the dry run again, show it and ask again: the earlier approval was for what it showed then. On 3, stop: `the week is locked` means that week takes no more entries.
 - **Exit 4, or a call that was cut off**: some entries may exist. Show the whole output and ask the user to look at MyTime. Do not run that plan again: once they say what is there, build a new plan with only what is missing, and start this step over.
 
 ## 6. Submit, only when the user asked
 
 They asked in their opening message or in answer to step 7. Take the week they named, else the oldest one that is full and not submitted. Run `adria mytime submit --week <monday> --dry-run`.
 
-- **Exit 0**: show the week's total and, for each project, its hours and the team lead's name, or that it is already submitted. On `nothing to submit`, go to step 7. Otherwise ask whether to submit, recommending yes and saying plainly that a submitted week cannot be taken back. When a line contains `who received your week of <date>`, MyTime has no account for the team lead, so the CLI proposes whoever received the user's last week. Name that person and the reason in the question, and ask whether they are still the right one instead of recommending yes: only the user knows whether the lead has changed. On a no, the week is submitted in MyTime itself.
+- **Exit 0**: show the week's total and, for each project, its hours and the team lead's name, or that it is already submitted. On `nothing to submit`, go to step 7. Otherwise ask whether to submit, recommending it. The question gives the week, its total and the name of each person who receives it, and says plainly that a submitted week cannot be taken back. When a line contains `who received your week of <date>`, MyTime has no account for the team lead, so the CLI proposes whoever received the user's last week. Give that reason in the question too, ask whether that person is still the right one, and recommend neither option: only the user knows whether the lead has changed. The options are "Submit to <name>" and "Do not submit": on the second, the week is submitted in MyTime itself.
 - **Exit 2**: nothing was submitted, for any project. Show the reason as it is. A day that is not at 8 h goes back to step 3. When the team lead cannot be established, say that this week has to be submitted in MyTime itself.
 
-Only on a yes, run `adria mytime submit --week <monday> --approved <fingerprint>` and report the `submitted` lines. On `the week changed since the dry run`, do the dry run and ask again. On exit 4 or a call that was cut off, show the output, ask the user to look at MyTime, and submit nothing more.
+Only once approved, run `adria mytime submit --week <monday> --approved <fingerprint>` and report the `submitted` lines. On `the week changed since the dry run`, do the dry run and ask again. On exit 4 or a call that was cut off, show the output, ask the user to look at MyTime, and submit nothing more.
 
 ## 7. Next
 
-Say what was logged, which days are still short and why, and, in one line per week, whether it is submitted. Each fact appears once: leave out what step 5 or 6 reported in the same message. After a no in step 5, say that nothing was written and that the proposal is not kept. For a day short for want of a leave ticket's key, say again where to find the key (a colleague, last month's timesheet) and that the next run asks for it. When asked for something this skill cannot do (edit or delete an entry, take back a submission, overtime, travel expenses, recurring entries), say it is done in MyTime itself. Then propose the next step and stop, as a bulleted list with one `Recommended:` line when there are two options:
+Say what was logged, which days are still short and why, and, in one line per week, whether it is submitted. Each fact appears once: leave out what step 5 or 6 reported in the same message. When the user declined in step 5, say that nothing was written and that the proposal is not kept. For a day short for want of a leave ticket's key, say again where to find the key (a colleague, last month's timesheet) and that the next run asks for it. When asked for something this skill cannot do (edit or delete an entry, take back a submission, overtime, travel expenses, recurring entries), say it is done in MyTime itself. Then propose the next step and stop, as a bulleted list with one `Recommended:` line (`Recommandation :` in French) when there are two options:
 
 - `/adria-bt:mytime` fills the days still short, building the proposal again. Offer and recommend it while a gap remains that can be filled from here, leaving aside today when it is not over.
 - Submitting the week, offered in plain words: they only have to ask for it. Offer it only for a week that is full and not submitted, and recommend it when no such gap remains.

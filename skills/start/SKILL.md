@@ -12,13 +12,17 @@ Run `adria <args>` from the product folder. If `adria` is not found, run `python
 
 ## Asking the user
 
-One question, one answer, then the next, in the user's language. Word it so "yes" accepts the recommendation (in French, `Recommandation :`):
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
 
-```
-**<question>**
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+- **Approving a write**: show in full what will be written, then ask, with its count or target in the question. The first option is the write in plain words ("Write 8 entries"), the second is not doing it. Only the first option, or an explicit yes, goes on. Any other typed text is a change to make or a new question: deal with it, show the result, then ask again. A change is never an approval.
 
-Recommended: <answer>, <why, in a few words>
-```
+If the tool is not available, ask in plain text with numbered options.
 
 ## 1. Read the context
 
@@ -27,21 +31,21 @@ Run `adria context --json`. When `ready` is false, show the user each entry of `
 ## 2. Pick the ticket
 
 - **The user passed a key**: take it.
-- **No key**: run `adria ticket mine --project <project.key>`. Show the tickets whose status is `project.stages.todo`, those with this module's title prefix first, each with the `(blocked by <KEY>)` that ends its line, if any. Then ask whether to start the one you recommend, by key and title: one that is not blocked, and among those one that blocks another of the user's tickets. Give that as the reason ("it unblocks DEMO-14"); when nothing sets the tickets apart, take the first and say so. A blocker in `project.stages.review` still blocks, since its code can change until it is done. None left to start: say so, show what is already under way, and stop. All of them blocked: say so with what each one waits for, and stop; the user can still name one.
+- **No key**: run `adria ticket mine --project <project.key>`. Show the tickets whose status is `project.stages.todo`, those with this module's title prefix first, each with the `(blocked by <KEY>)` that ends its line, if any. Then ask which one to start, giving each option's key and title. When the user described the ticket in words, recommend the one whose title matches in meaning, even in the other language; when it is one already in `project.stages.doing`, say so, propose `/adria-bt:implement <KEY>`, and stop. Otherwise recommend one that is not blocked, and among those one that blocks another of the user's tickets. Give that as the reason ("it unblocks DEMO-14"); when nothing sets the tickets apart, take the first, as the most recently updated. A blocker in `project.stages.review` still blocks, since its code can change until it is done. None left to start: say so, show what is already under way, and stop. All of them blocked: say so with what each one waits for, and stop; the user can still name one.
 
 Run `adria ticket get <KEY>` and state its title, unless it is already on screen. For each `blocked by:` line, run `adria ticket get` on that key. The blockers that have not reached `project.stages.done` are open: name them with their status, and ask one question.
 
-- **Another ticket can start**: ask whether to start that one instead, recommending yes, and name it in the question. Take the blocker when it is the user's, in `project.stages.todo` and not blocked itself, else one from their list that is not blocked.
-- **None can**: ask whether to wait for the blocker, recommending yes.
+- **Another ticket can start**: ask which of the two to start, recommending that one, with both keys in the question. Take the blocker when it is the user's, in `project.stages.todo` and not blocked itself, else one from their list that is not blocked.
+- **None can**: ask whether to wait for the blocker or start anyway, recommending the wait.
 
-The reason to give is that the blocker's code is not final, and not in the base branch yet when it is in review. On a no, go on with the ticket the user chose. On a yes to waiting, say that nothing was started, give `/adria-bt:start <KEY>` with the real key for when the blocker is done, and stop.
+The reason to give is that the blocker's code is not final, and not in the base branch yet when it is in review. When the user keeps the ticket they chose, go on with it. When they wait, say that nothing was started, give `/adria-bt:start <KEY>` with the real key for when the blocker is done, and stop.
 
 ## 3. Choose the repositories
 
 Run `adria branch <KEY>`. It prints the ticket, then one `<repository>: <branch>` line for each repository.
 
-- A `warning:` line (the ticket is not the user's, or belongs to another module): show it and ask whether to pick another ticket instead, recommending yes.
-- A `missing:` line: a `{placeholder}` is still in the name. For the sprint, ask for its number and run it again with `--sprint <N>`. For the summary, propose a few words to put in its place.
+- A `warning:` line (the ticket is not the user's, or belongs to another module): ask whether to pick another ticket or go on with this one, recommending another, with the warning in the question.
+- A `missing:` line: a `{placeholder}` is still in the name. For the sprint, run `adria sprint active <project.key>`, which prints `<name> (<id>)`, then ask for the number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then run `adria branch` again with `--sprint <N>`. For the summary, propose a few words to put in its place.
 - `no branch template stored`: suggest `/adria-bt:setup`, and stop.
 - The user wants another type word in the name: run it again with `--type <word>`.
 
@@ -58,15 +62,18 @@ Look first, in every chosen repository, before asking or changing anything:
    - The name from step 3 carries the key: `git branch --all --list "*<KEY>*"`. Compare the whole key: the pattern for `DEMO-1` also matches `DEMO-12`.
    - It carries no key, because this repository's convention has none: `git branch --all --list "<branch>" "*/<branch>"`, with that exact name.
 3. The base: `develop` when `git rev-parse --verify --quiet origin/develop` succeeds, else the default branch that `git remote show origin` names as `HEAD branch`.
-4. `git status --porcelain`. Uncommitted changes are the user's work: list the files and ask whether they will commit or stash them first, recommending yes. Wait for "done", then check again. When they say the changes are for this ticket, go on: `git switch` takes them along, or refuses and leaves them as they are. On a plain no, leave that repository out. Stashing or discarding is theirs to do.
+4. `git status --porcelain`. Uncommitted changes are the user's work: list the files, then ask what to do about them, naming the repository. Stashing or discarding is theirs to do. The options:
+   - "Done, committed or stashed", recommended: they do it before they answer. Check again.
+   - "They are for this ticket": go on. `git switch` takes them along, or refuses and leaves them as they are.
+   - "Leave this repository out".
 
-When every chosen repository is ready, say so and go to step 5. Otherwise ask one question that carries the whole plan, and recommend yes with the reason from step 3:
+When every chosen repository is ready, say so and go to step 5. Otherwise ask one question that carries the whole plan, recommending it with the reason from step 3:
 
 - One repository: "Create `<branch>` in demo-backend, from `origin/develop`?", or "Switch to `<branch>` in demo-backend, which already exists?"
-- Several: first one line each, `<repository>: create <branch> from origin/<base>` or `<repository>: switch to <branch>, which already exists`, then "Go ahead with these?"
-- The ticket does not settle which repositories: the same question on your choice, with the alternative in one line underneath.
+- Several: first one line each, `<repository>: create <branch> from origin/<base>` or `<repository>: switch to <branch>, which already exists`, then "Create or switch to these branches in demo-backend and demo-frontend?", in the words that fit the lines
+- The ticket does not settle which repositories: the same question on your choice, with the alternative as the second option and changing nothing as the third.
 
-On a yes, or on the user's own choice of repositories once these checks pass there too:
+Go on only when the user picks an option that names repositories, or says an explicit yes. When they type another choice of repositories, run the same checks there, then ask again with the new plan. Once approved:
 
 - New branch: `git switch --no-track -c <branch> origin/<base>`. `--no-track` matters: otherwise the branch follows the base, and a later plain `git push` or `git pull` can act on it.
 - Existing branch: `git switch <branch>`.
@@ -75,7 +82,7 @@ If git refuses in one repository, show its message, say which branches do exist,
 
 ## 5. Offer the move to `doing`
 
-Run `adria ticket move <KEY> doing --dry-run`. When it says the ticket is already there, go to step 6. Otherwise show the `would move to` line and ask whether to move it, recommending yes, so the team sees it is taken. Only on a yes, run `adria ticket move <KEY> doing`. On a no, go to step 6.
+Run `adria ticket move <KEY> doing --dry-run`. When it says the ticket is already there, go to step 6. Otherwise show the `would move to` line and ask whether to move it, recommending it, so the team sees it is taken. Only once approved, run `adria ticket move <KEY> doing`. Otherwise go to step 6.
 
 Whichever way the move goes, the branches stay:
 
@@ -84,7 +91,7 @@ Whichever way the move goes, the branches stay:
 
 ## 6. Next
 
-Say in a line or two which branch is checked out in which repository, and, once, where the ticket stands. After a no in step 5, that one sentence also says how to move it later: in Jira, or with `/adria-bt:start <KEY>` again, which finds the branch in place and offers the move. Then propose the next step and stop:
+Say in a line or two which branch is checked out in which repository, and, once, where the ticket stands. When the user declined the move in step 5, that one sentence also says how to move it later: in Jira, or with `/adria-bt:start <KEY>` again, which finds the branch in place and offers the move. Then propose the next step and stop:
 
 - `/adria-bt:implement <KEY>` builds the ticket on this branch, test first.
 

@@ -6,6 +6,19 @@ disable-model-invocation: true
 
 Take the conversation and what you know of the code, and write a spec. This is synthesis: write down what the conversation already settled. When it left open a decision the spec cannot do without, name that decision to the user and suggest `/adria-bt:challenge` rather than choosing for them.
 
+## Asking the user
+
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
+
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+
+If the tool is not available, ask in plain text with numbered options.
+
 ## 1. Explore
 
 Explore the repositories to learn the current state of the code, if you have not already. Use the vocabulary of the code and of any glossary throughout the spec, and respect the decision records in the area you touch.
@@ -14,11 +27,11 @@ Explore the repositories to learn the current state of the code, if you have not
 
 Sketch the seams at which the feature will be tested. Prefer existing seams to new ones, and the highest seam possible. When new seams are needed, propose them at the highest point you can. The fewer seams across the codebase the better; the ideal number is one.
 
-Check with the user that this matches what they expect, saying in plain terms where the tests will call the feature. It is the one question this skill asks.
+Ask the user whether this matches what they expect, recommending it and saying in plain terms where the tests will call the feature. Apart from a file that already exists (step 3), it is the one question this skill asks.
 
 ## 3. Write the spec
 
-The file is `.scratch/<feature>/spec.md` in the product folder: the working folder when it holds the product's repositories, or its parent when the working folder is one of several sibling repositories. `<feature>` is a short kebab-case name. When the file already exists, show its first lines and ask whether to replace it or use another name.
+The file is `.scratch/<feature>/spec.md` in the product folder: the working folder when it holds the product's repositories, or its parent when the working folder is one of several sibling repositories. `<feature>` is a short kebab-case name. When the file already exists, show its first lines and ask whether to replace it or use another name, which you propose.
 
 Write in the language of the conversation, with this template:
 
@@ -58,7 +71,7 @@ The implementation decisions that were made. These can include:
 - API contracts
 - Specific interactions
 
-Leave out file paths and code snippets: they go stale quickly.
+Leave out file paths and code snippets: they go stale quickly. Keep a snippet only when the conversation agreed on it and a sentence would blur what it fixes, as with a state machine, a schema or a type, and cut it down to the lines that carry the decision.
 
 ## Open Questions
 

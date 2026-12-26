@@ -10,6 +10,20 @@ Break a spec, plan or conversation into **tickets**: tracer-bullet vertical slic
 
 Run `adria <args>` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead.
 
+## Asking the user
+
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
+
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+- **Approving a write**: show in full what will be written, then ask, with its count or target in the question. The first option is the write in plain words ("Write 8 entries"), the second is not doing it. Only the first option, or an explicit yes, goes on. Any other typed text is a change to make or a new question: deal with it, show the result, then ask again. A change is never an approval.
+
+If the tool is not available, ask in plain text with numbered options.
+
 ## 1. Read the context
 
 Run `adria context --json`. When `ready` is false, show the user each entry of `missing`, suggest `/adria-bt:setup`, and stop.
@@ -44,7 +58,7 @@ Give each ticket its **blocking edges**: the tickets that must be done before it
 
 For each ticket:
 
-- **Type**: `Story` for a feature, `Bug` for a defect, taken from `project.ticketTypes`. When the type you need is not in that list, ask the user which listed type to use.
+- **Type**: `Story` for a feature, `Bug` for a defect, taken from `project.ticketTypes`. When the type you need is not in that list, ask the user which listed type to use, recommending the closest in meaning, in either language: `Task` or `Tâche` for a feature when there is no `Story`, `Anomalie` for a defect.
 - **Summary**: short, starting with a capital, in `ticket.language`, and without the title prefix: the CLI adds `<titlePrefix>: ` itself.
 - **Description**: every property of what it delivers that a user would notice, as the source settled it. When the source did not settle one, make it a point to confirm in step 5: written in silently, it would put your decision in their ticket. Leave out file paths and code snippets: they go stale quickly.
 
@@ -65,7 +79,7 @@ Present the breakdown in `ticket.language`, each ticket in this layout:
 
 That is for `ticket.detail` `full`. With `light`, the two lines of the description, what and why, replace "What it delivers" and the criteria. Write this text as Jira will get it, because the user approves what they see here; only the "To confirm" line stays out of Jira.
 
-A doubt is a decision the source did not make, or a merge, a split or a blocker you hesitate over. Write the ticket with your proposal already applied, so that one answer covers everything. Then ask one question: approve this breakdown? Recommend yes. A "yes" accepts the points to confirm too; anything else is the change to make. After a change, show again only the tickets that changed, say the others are unchanged, and ask again. The approval settles the content; the go-ahead to create comes in step 8.
+A doubt is a decision the source did not make, or a merge, a split or a blocker you hesitate over. Write the ticket with your proposal already applied, so that one answer covers everything. Then ask one question: approve this breakdown? It gives the number of tickets and each point to confirm. The options are "Approve the breakdown", recommended, which accepts those points too, "Change the size", to merge or split tickets, and "Change the blockers". When a change option leaves open what to change, ask, with the concrete merges, splits or blocker changes you would make as the options. After a change, show again only the tickets that changed, say the others are unchanged, and ask again. The approval settles the content; the go-ahead to create comes in step 8.
 
 ## 6. Write the plan
 
@@ -122,18 +136,18 @@ Run `adria ticket create "<plan>" --dry-run`.
 
 Show the titles from the `would create` lines, and in full every title or description you changed since the user approved the breakdown. Then ask one question carrying the count ("Create this ticket" when there is only one), the epic (`module.epic`) and the sprint (the name on the dry run's `sprint:` line, or "no sprint"):
 
-> Create these N tickets under <epic>, in <sprint>, assigned to you? (yes/no)
+> Create these N tickets under <epic>, in <sprint>, assigned to you?
 
-Only an explicit yes goes on. Anything else creates nothing: a requested change goes back to the step it concerns, then through the dry run and this question again. After a plain "no", say that nothing was created and that running `/adria-bt:tickets` on the same source starts from it again. Name the decisions made during this run that the source does not hold, if any: they will be asked again unless the user notes them or adds them to the spec. The plan file is a temporary one, so leave it out.
+The options are "Create N tickets", recommended, and "Create nothing". A requested change goes back to the step it concerns, then through the dry run and this question again. On "Create nothing", say that nothing was created and that running `/adria-bt:tickets` on the same source starts from it again. Name the decisions made during this run that the source does not hold, if any: they will be asked again unless the user notes them or adds them to the spec. The plan file is a temporary one, so leave it out.
 
 ## 9. Create
 
-Run `adria ticket create "<plan>" --approved <fingerprint>`, with the fingerprint of the dry run the user just said yes to: the CLI creates only what that dry run showed, and refuses when the plan file, the configuration or the sprint changed since. It prints one `created <KEY>: <title>` line per ticket, then `created: <keys>`. Report the tickets as a list, each as `<KEY>: <title> <site>/browse/<KEY>`, `<site>` being `site` from step 1. Put nothing after the link, not even a bracket: some terminals pull it into the address.
+Only once approved, run `adria ticket create "<plan>" --approved <fingerprint>`, with the fingerprint of the dry run the user just approved: the CLI creates only what that dry run showed, and refuses when the plan file, the configuration or the sprint changed since. It prints one `created <KEY>: <title>` line per ticket, then `created: <keys>`. Report the tickets as a list, each as `<KEY>: <title> <site>/browse/<KEY>`, `<site>` being `site` from step 1. Put nothing after the link, not even a bracket: some terminals pull it into the address.
 
-- **Exit 0**: every ticket was created. After the report, propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does, then a blank line and one `Recommended:` line naming the first, with the reason in a few words. Tell the user to start it by typing the command: a "yes" starts nothing.
+- **Exit 0**: every ticket was created. After the report, propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does, then a blank line and one `Recommended:` line (`Recommandation :` in French) naming the first, with the reason in a few words. Tell the user to start it by typing the command: a "yes" starts nothing.
   - `/adria-bt:start <KEY>` creates the ticket's branch. Write in the real key of the first created ticket that nothing blocks, so the command can be typed as it is. When every one waits on another ticket, leave this option and the `Recommended:` line out.
   - The list of their open tickets, offered in plain words: they only have to ask for it. Run `adria ticket mine` when they do.
-- **Exit 2**: refused, nothing was sent. Show the reasons, go back to step 7, and ask for the go-ahead again. When the reason says something `changed since the dry run` (the plan file, the configuration, the sprint), the earlier yes was for what the dry run showed then: show the user what changed before asking.
+- **Exit 2**: refused, nothing was sent. Show the reasons, go back to step 7, and ask for the go-ahead again. When the reason says something `changed since the dry run` (the plan file, the configuration, the sprint), the earlier approval was for what the dry run showed then: show the user what changed before asking.
 - **Exit 3** with an `error:` line: nothing was written. Show the line and stop.
 - **Exit 4**: something was sent. The output starts with `PARTIAL, some changes were written:`, lists every ticket and link that exists, marks any request whose result is unknown as `sent, outcome unknown`, then gives `then it failed: <reason>`. Report what exists, with links, what is unknown, and the reason.
 - **Anything else**, a crash included: treat the result as unknown.

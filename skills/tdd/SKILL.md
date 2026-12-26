@@ -11,6 +11,19 @@ When exploring the codebase, read `GLOSSARY.md` (if it exists) so test names and
 
 Speak to the user in the language they write in, French or English. Test names follow the language the repository's tests already use.
 
+## Asking the user
+
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
+
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+
+If the tool is not available, ask in plain text with numbered options.
+
 ## What a good test is
 
 Tests verify behaviour through public interfaces, not implementation details. Code can change entirely; tests shouldn't. A good test reads like a specification: "user can checkout with valid cart" tells you exactly what capability exists, and it survives refactors because it doesn't care about internal structure.
@@ -31,7 +44,7 @@ A **seam** is the public boundary you test at: the interface where you observe b
 
 Seams already agreed count as confirmed: those settled in this conversation, and those under "Testing Decisions" in the feature's spec, `.scratch/<feature>/spec.md` in the product folder (the working folder, or its parent when the working folder is one of several sibling repositories). Ask only about what they leave out.
 
-Otherwise, propose the seams in one question that "yes" accepts, with a one-line note for each on what it catches and what it misses. "Seam" is your word, not the user's: name what the tests will call and what they will check, for example "Shall the tests call the `GET /invoices.csv` handler and check the status and the CSV text, and nothing below it?" Prefer an existing seam to a new one, and the highest one that still reaches the behaviour.
+Otherwise, propose the seams in one question, recommending your choice, with a one-line note for each on what it catches and what it misses. "Seam" is your word, not the user's: name what the tests will call and what they will check, for example "Shall the tests call the `GET /invoices.csv` handler and check the status and the CSV text, and nothing below it?" Prefer an existing seam to a new one, and the highest one that still reaches the behaviour.
 
 When the shape of the interface is itself in question, aim for a **deep module**: a lot of behaviour behind a small interface, where the interface is everything a caller must know (signature, ordering, error modes, configuration), not only the signature. Callers and tests cross the same seam, so wanting to test _past_ the interface usually means the module has the wrong shape. Accept dependencies instead of creating them, return results instead of producing side effects, and add a seam only where something really varies across it.
 

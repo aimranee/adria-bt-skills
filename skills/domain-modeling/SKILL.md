@@ -11,13 +11,19 @@ It needs no Jira and no setup. Speak to the user in the language they write in, 
 
 ## Asking the user
 
-One question, one answer, then the next. When a term raises several questions, ask the one the others depend on and keep the rest for later. Put the scenario that tests a meaning inside the question that settles it, since a turn of its own only delays the answer, and ask a further question only when the user's own words leave something open. What there is to approve comes first, then the question, then the recommendation right under it. Word it so "yes" accepts the recommendation (in French, `Recommandation :`):
+Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
 
-```
-**<question>**
+- **Options**: at most three, each naming its outcome ("Start DEMO-14", not "Yes"). The recommended one comes first, with `(Recommended)` (`(Recommandé)` in French) at the end of its label and the reason in its description. With no basis for a recommendation, leave the mark out.
+- **The user's own answer**: the tool adds that row itself, so never add one.
+- **A single proposal**: the second option is what happens without it, such as "Leave this day out".
+- **More than three candidates**: offer the best three, list the others above, and say in the question that they can be typed.
+- **Nothing to propose**: ask in plain text.
+- **What the question says**: the user may see nothing else while it is open, so it names what is decided: the ticket, the day, the person.
+- **Approving a write**: show in full what will be written, then ask, with its count or target in the question. The first option is the write in plain words ("Write 8 entries"), the second is not doing it. Only the first option, or an explicit yes, goes on. Any other typed text is a change to make or a new question: deal with it, show the result, then ask again. A change is never an approval.
 
-Recommended: <answer>, <why, in a few words>
-```
+If the tool is not available, ask in plain text with numbered options.
+
+When a term raises several questions, ask the one the others depend on and keep the rest for later. Put the scenario that tests a meaning inside the question that settles it, since a turn of its own only delays the answer, and ask a further question only when the user's own words leave something open. When two meanings compete, both are options, the likelier one recommended.
 
 ## File structure
 
@@ -37,7 +43,7 @@ The glossary and the decision records live in each repository, next to the code 
     └── src/
 ```
 
-- **A term** goes in the repository the user named, else the one whose code uses it. When another repository uses it too, say which and ask whether to write the same entry there, recommending yes. Ask this last, once what the entry holds is settled, so that each file is written once: someone who opens only one of them has to find it. An entry held in several is changed in all of them, so they never disagree.
+- **A term** goes in the repository the user named, else the one whose code uses it. When another repository uses it too, say which and ask whether to write the same entry there, recommending it. Ask this last, once what the entry holds is settled, so that each file is written once: someone who opens only one of them has to find it. An entry held in several is changed in all of them, so they never disagree.
 - **A decision** is recorded once, in the repository whose code carries it. When it binds several, ask the user which, recommending the one that would change most if the decision were reversed.
 
 If a `GLOSSARY-MAP.md` exists at a repository's root, that repository has several contexts, each with its own glossary: see [GLOSSARY-FORMAT.md](GLOSSARY-FORMAT.md). If the repository already keeps its glossary or its records somewhere else, use that place and its format.
@@ -48,11 +54,11 @@ Create files lazily: only when you have something to write. If no `GLOSSARY.md` 
 
 ### Challenge against the glossary
 
-When the user uses a term that conflicts with the existing language in `GLOSSARY.md`, call it out immediately. "Your glossary defines 'cancellation' as X, but you seem to mean Y. Shall the glossary say Y?"
+When the user uses a term that conflicts with the existing language in `GLOSSARY.md`, call it out immediately. "The glossary says an invoice is 'closed' once it is paid. You just used it for one that is sent. Which one is it?", with "Paid" and "Sent" as the options.
 
 ### Sharpen fuzzy language
 
-When the user uses vague or overloaded terms, propose a precise canonical term. "You're saying 'account': do you mean the Customer, and not the User? Those are different things."
+When the user uses vague or overloaded terms, propose a precise canonical term. "'Client' could be the company that pays or the person who signs in. Which one is it?"
 
 ### Discuss concrete scenarios
 
@@ -60,11 +66,11 @@ When domain relationships are being discussed, stress-test them with specific sc
 
 ### Cross-reference with code
 
-When the user states how something works, check whether the code agrees. If you find a contradiction, surface it: "Your code cancels entire Orders, but you just said partial cancellation is possible. Is the code behind on this?" Check the other repositories of the product too: the backend and the frontend often name one concept differently.
+When the user states how something works, check whether the code agrees. If you find a contradiction, surface it: "You said an invoice can be refunded in part, but the code only refunds the full amount. Which one is right?" Check the other repositories of the product too: the backend and the frontend often name one concept differently.
 
 ### Update GLOSSARY.md inline
 
-When a term is resolved, show the entry whole, exactly as it will be written, with the file it goes in, and ask whether to write it. For a new file, that includes its heading and its opening sentence. Write only what was shown, on a yes. Don't batch these up: capture them as they happen. Use the format in [GLOSSARY-FORMAT.md](GLOSSARY-FORMAT.md), with two limits:
+When a term is resolved, show the entry whole, exactly as it will be written, with the file it goes in, and ask whether to write it, with the term and the file in the question. For a new file, that includes its heading and its opening sentence. Write only what was shown, once approved. Don't batch these up: capture them as they happen. Use the format in [GLOSSARY-FORMAT.md](GLOSSARY-FORMAT.md), with two limits:
 
 - `_Avoid_` lists only words this conversation ruled out, never one the user's own definition uses. With none, leave the line out.
 - A term for something that does not exist yet is a proposal of its own: ask about it separately, before you show the entry to write.
@@ -79,11 +85,11 @@ Only offer to create an ADR when all three are true:
 2. **Surprising without context**: a future reader will wonder "why did they do it this way?"
 3. **The result of a real trade-off**: there were genuine alternatives and you picked one for specific reasons
 
-If any of the three is missing, skip the ADR. Offer it in one question that "yes" accepts, naming the decision and the repository, and write it on a yes. Use the format in [ADR-FORMAT.md](ADR-FORMAT.md).
+If any of the three is missing, skip the ADR. Show the record whole, offer it in one question naming the decision and the repository, and write it once approved. Use the format in [ADR-FORMAT.md](ADR-FORMAT.md).
 
 ## Next
 
-When this skill was reached from another skill or in the middle of other work, go back to that work. When the user asked for it directly, list the files written in each repository and say they are not committed: they go in on the branch of the ticket this work belongs to, not on the base branch. When no ticket was named, say that they stay where they are, uncommitted, until a ticket's branch takes them. Then propose the next step and stop: a bulleted list of the options that apply, any slash command in backticks, with a few words on what it does, then, when there are two, a blank line and one `Recommended:` line naming one and the reason in a few words.
+When this skill was reached from another skill or in the middle of other work, go back to that work. When the user asked for it directly, list the files written in each repository and say they are not committed: they go in on the branch of the ticket this work belongs to, not on the base branch. When no ticket was named, say that they stay where they are, uncommitted, until a ticket's branch takes them. Then propose the next step and stop: a bulleted list of the options that apply, any slash command in backticks, with a few words on what it does, then, when there are two, a blank line and one `Recommended:` line (`Recommandation :` in French) naming one and the reason in a few words.
 
 - `/adria-bt:start <KEY>` creates the ticket's branch, and these files can go along with it. Offer it only when you know the ticket's key, written in the command, and its branch is not checked out.
 - `/adria-bt:tickets` drafts the ticket for the work these terms came out of. Offer it when there is something to build and no ticket was named, and recommend it when what to build is settled.
