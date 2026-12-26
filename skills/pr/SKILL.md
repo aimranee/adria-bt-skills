@@ -28,19 +28,25 @@ If the tool is not available, ask in plain text with numbered options.
 
 Run `adria context --json`. When `ready` is false, show the user each entry of `missing`, suggest `/adria-bt:setup`, and stop.
 
-Run `git -C "<folder>" fetch origin` in each repository (the product folder itself or its immediate sub-folders), then `adria pr link`, with `--ticket <KEY>` when the user passed a key and `--base <name>` when they named a destination. For each work branch it prints `<repository>: <branch> -> <base>`, then the `ticket:`, `title:`, `open:` and `pushed:` lines. On `nothing to open`, say so, propose `/adria-bt:start`, and stop. When it lacks something, get it and run it again with every option so far:
+Run `git -C "<folder>" fetch origin` in each repository (the product folder itself or its immediate sub-folders), then `adria pr link`, with `--ticket <KEY>` when the user passed a key and `--base <name>` when they named a destination. When that is refused because one repository's `origin` has no such branch, run it with the folder of each repository instead, and settle that one on its own. For each work branch it prints `<repository>: <branch> -> <base>`, then the `ticket:`, `title:`, `open:` and `pushed:` lines. On `nothing to open`, say so, propose `/adria-bt:start`, and stop. When it lacks something, get it and run it again with every option so far:
 
 - `ticket: no <project.key> key in the branch name`: ask which ticket this is, offering those from `adria ticket mine --project <project.key>` whose status is `project.stages.doing`. Recommend the one the branch's commits name, else the first, as the most recently updated. Then `--ticket <KEY>`.
 - A `missing:` line for the sprint: run `adria sprint active <project.key>`, which prints `<name> (<id>)`, then ask for the number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then `--sprint <N>`.
-- `no base branch is found`: list the remote branches with `git -C "<folder>" branch -r` and ask which one the work goes into, recommending one only when its name makes it plain. With none to offer, ask for the name. Then `--base <name>`, without `origin/`.
+- `no base branch is found`: ask which branch the work goes into, offering those the line says fit equally, else the shared branches from `adria base --all "<folder>"`, and recommending one only when its name makes it plain. With none to offer, ask for the name. First settle whether the branch is this ticket's own, then check and record the answer, both as below.
 - `no commit template stored`: suggest `/adria-bt:setup`, and stop.
 
-One run is about one ticket. When the branches carry different keys, ask which one. `--ticket` puts its key on every repository, so leave out any whose branch or commits name another ticket. In each one left:
+`<base>` is the pull request's destination: name it wherever steps 3 and 4 ask for it. One that is neither `develop` nor the repository's default branch gets a sentence of its own, so that it is noticed: "This one goes into `acme/develop`, not `develop`." When the user wants another, run `adria pr link "<folder>"` again for that repository with `--base <name>`, and redo what follows. It is refused when `origin` has no such branch: say so and ask again.
 
+A branch name, typed or checked out, that holds anything but letters, digits and `. _ / + @ -`, or starts with `-`, goes into no command: say so, and ask for another base, or leave that repository's pull request to the user.
+
+One run is about one ticket. When the branches carry different keys, ask which one. `--ticket` puts its key on every repository, so leave out any whose branch or commits name another ticket. In each one left, in this order:
+
+- `adria base` marks the branch `(unclear)`, or its name carries a key of another project, and the base is not `recorded`: ask whether it is this ticket's own branch or a shared one, before anything is recorded for it. Leave a shared one out.
 - `git status --porcelain`. Uncommitted changes to tracked files, or new files that belong to the ticket: list them, propose `/adria-bt:implement <KEY>` to commit them, and stop. Mention any other new file in one line and go on.
+- A `base: to confirm, could also be ...` line: ask "Does `<branch>` go back into `develop`? That is a guess from its history." The options are the base given and the best one or two of the others. Recommend the base given only when nothing contradicts it, such as a ticket that names another client: read `adria ticket get <KEY>` first. Check a typed answer with `git -C "<folder>" show-ref --verify --quiet "refs/remotes/origin/<name>"`, and ask again when it is not there. Record the answer with `git -C "<folder>" config "branch.<branch>.adriabase" <base>`, say in a few words that it will not be asked again, and run `adria pr link` again.
 - `git log --oneline origin/<base>..HEAD`. Empty means there is nothing to review: leave that repository out.
 
-Tell the user in one line which of the product's repositories are left out and why: on the base branch (`adria pr link` does not list those), nothing to review, or another ticket's work. When none is left, stop there.
+Tell the user in one line which of the product's repositories are left out and why: on a shared branch (`adria pr link` gives no link for those), nothing to review, or another ticket's work. When none is left, stop there.
 
 ## 2. Write the description
 
@@ -75,13 +81,13 @@ In French: `## Résumé`; `## Preuves` with `**Avant :**` and `**Après :**`; `#
 
 Go by each `pushed:` line. `yes`: nothing to push there; when all say so, go to step 4. When it says the remote has commits this clone does not, show the line; if it also says `pull or rebase first`, stop, since the push would be rejected.
 
-For the others, show each repository, its branch and the commits that will go up. Ask once whether to push, recommending it, with the number of commits and each branch in the question. Only once approved, run `git push -u origin <branch>` in each, with the branch named in full. Push only the ticket's branch, never the base, and never with force: others may already have the remote commits.
+For the others, show each repository, its branch and the commits that will go up. Ask once whether to push, recommending it, with the number of commits, each branch and its destination in the question. Only once approved, run `git push -u origin <branch>` in each, with the branch named in full. Push only the ticket's branch, never the base or another shared branch, and never with force: others may already have the remote commits.
 
 When a push is rejected, show git's message as it is, say which repositories were pushed, and stop. How to reconcile the branch is the user's decision.
 
 ## 4. Hand over the pull request
 
-Say plainly that the link opens Bitbucket's form with the branches chosen, but that Bitbucket accepts no title or description through it, so those two are to be pasted. Then, for each repository, give three things:
+Say plainly that the link opens Bitbucket's form with the branches chosen, but that Bitbucket accepts no title or description through it, so those two are to be pasted. Then, for each repository, name the branch and its destination, and give three things:
 
 1. The link from the `open:` line, on its own line. When it says no link is known, the host is not Bitbucket: ask the user to open the pull request from that host's own page, and name the two branches.
 2. The title from the `title:` line, in its own code block.

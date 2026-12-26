@@ -53,7 +53,7 @@ A ticket often touches only one of the repositories, and an unused branch is clu
 
 ## 4. Create the branches
 
-Run git in each chosen repository with `git -C "<folder>"`. The folder is the product folder or one of its immediate sub-folders: the one whose `origin` is that repository.
+Run git in each chosen repository with `git -C "<folder>"`. The folder is the product folder or one of its immediate sub-folders: the one whose `origin` is that repository. A branch name that holds anything but letters, digits and `. _ / + @ -`, or starts with `-`, goes into no command: say so, and ask the user to check that branch out themselves, or for another base.
 
 Look first, in every chosen repository, before asking or changing anything:
 
@@ -61,22 +61,30 @@ Look first, in every chosen repository, before asking or changing anything:
 2. A branch this ticket already has, to switch to instead of creating a second. When it is the one checked out, that repository is ready: skip the checks below.
    - The name from step 3 carries the key: `git branch --all --list "*<KEY>*"`. Compare the whole key: the pattern for `DEMO-1` also matches `DEMO-12`.
    - It carries no key, because this repository's convention has none: `git branch --all --list "<branch>" "*/<branch>"`, with that exact name.
-3. The base: `develop` when `git rev-parse --verify --quiet origin/develop` succeeds, else the default branch that `git remote show origin` names as `HEAD branch`.
+3. For a branch to create, its base: run `adria base --all "<folder>"`, which also lists every other shared branch, and take the branch it gives after `base`.
+   - `no base`, even next to `(shared)`, or `not on a branch`: the candidates are the branches the output lists, never the one the user is on. When it lists none, ask for the name.
+   - `(shared)`: the base is the branch the user is on.
+   - `(work)`, usually the previous ticket's branch: the base is the branch that one came from. Start there, never from the work branch, or the new pull request would carry the other ticket's commits.
+   - `to confirm, could also be ...`: the base is a guess from the history of the branch the user is on. The candidates are that base and the branches named there, for the new branch only: record nothing for the old one.
+   - `(unclear)`: the name does not tell whether it is shared or work. The candidates are that branch, when it is on `origin`, and its base.
+   - `not on origin`: say so. The candidates are the other shared branches the output lists.
+   - The ticket's title or description names a client or a release that is in the name of another shared branch and not in the base: say so, and make that branch the second candidate. A client's ticket would otherwise start from the wrong code.
 4. `git status --porcelain`. Uncommitted changes are the user's work: list the files, then ask what to do about them, naming the repository. Stashing or discarding is theirs to do. The options:
    - "Done, committed or stashed", recommended: they do it before they answer. Check again.
    - "They are for this ticket": go on. `git switch` takes them along, or refuses and leaves them as they are.
    - "Leave this repository out".
 
-When every chosen repository is ready, say so and go to step 5. Otherwise ask one question that carries the whole plan, recommending it with the reason from step 3:
+When every chosen repository is ready, say so and go to step 5. Otherwise ask one question that carries the whole plan, recommending it with the reason from step 3. For each new branch it names the base and says in a few words where that comes from:
 
-- One repository: "Create `<branch>` in demo-backend, from `origin/develop`?", or "Switch to `<branch>` in demo-backend, which already exists?"
-- Several: first one line each, `<repository>: create <branch> from origin/<base>` or `<repository>: switch to <branch>, which already exists`, then "Create or switch to these branches in demo-backend and demo-frontend?", in the words that fit the lines
+- One repository: "Create `<branch>` in demo-backend, from `acme/develop`, the branch you are on?", or "Switch to `<branch>` in demo-backend, which already exists?"
+- Several: first one line each, `<repository>: create <branch> from <base>, <where it comes from>` or `<repository>: switch to <branch>, which already exists`, then "Create these branches in demo-backend, from `develop`, and demo-frontend, from `acme/develop`?", in the words that fit the lines. When the bases are on different lines, as here, the question says so.
 - The ticket does not settle which repositories: the same question on your choice, with the alternative as the second option and changing nothing as the third.
+- The base has several candidates: the same question, with one option for each of the best two, naming the repository and the base, and changing nothing as the third. Recommend the base `adria base` gave, with two exceptions. When the ticket names another shared branch, recommend neither: the branch and the ticket disagree, only the user knows which is right, and a habit of picking the first option would start from the wrong code. When it is `(unclear)` or gave none, recommend one only for a reason you can state. A choice of repositories still open is named in the question, to be typed. When several repositories have candidates, settle the base of each in turn first.
 
-Go on only when the user picks an option that names repositories, or says an explicit yes. When they type another choice of repositories, run the same checks there, then ask again with the new plan. Once approved:
+Go on only when the user picks an option that names repositories, or says an explicit yes. When they type another choice of repositories, run the same checks there, then ask again with the new plan. When they type another base, check it with `git show-ref --verify --quiet "refs/remotes/origin/<name>"`, say so if it is not on `origin`, and ask again with the new plan. Once approved:
 
-- New branch: `git switch --no-track -c <branch> origin/<base>`. `--no-track` matters: otherwise the branch follows the base, and a later plain `git push` or `git pull` can act on it.
-- Existing branch: `git switch <branch>`.
+- New branch: `git switch --no-track -c <branch> origin/<base>`. `--no-track` matters: otherwise the branch follows the base, and a later plain `git push` or `git pull` can act on it. Then record the base, without `origin/`: `git config "branch.<branch>.adriabase" <base>`. The other skills then compare with the right branch and open the pull request on it. The setting is local, covered by the same approval, and gone when the branch is deleted.
+- Existing branch: `git switch <branch>`. It keeps its own base: record nothing.
 
 If git refuses in one repository, show its message, say which branches do exist, and stop.
 

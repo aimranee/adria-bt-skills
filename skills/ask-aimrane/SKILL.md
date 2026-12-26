@@ -52,7 +52,7 @@ Run `adria status` from the product folder. If `adria` is not found, run `python
 | They have open tickets and no new idea | `start` |
 | Anything else | `challenge` |
 
-For the branch, run `git branch --show-current`, `git status --porcelain` and `git log --oneline origin/<base>..HEAD` in each repository, `<base>` being `develop` when it exists, else the default branch. The spec is in the product folder, which is the working folder. Look in the parent folder only when the working folder is itself one repository of several. When a Jira read fails, go by the rest.
+For the branch, run `adria base`, which prints each repository's branch and its base, then `git status --porcelain` and `git log --oneline origin/<base>..HEAD` in each repository. A `(shared)` branch is not a ticket's. The spec is in the product folder, which is the working folder. Look in the parent folder only when the working folder is itself one repository of several. When a Jira read fails or no base is given, go by the rest.
 
 ## Answering
 

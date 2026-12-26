@@ -142,7 +142,7 @@ Phase 4 is done when one hypothesis is proven: its prediction came true, and cha
 
 ## Phase 5: Fix + regression test
 
-Go through this phase when the calling skill or the user wants the bug fixed now. When the user asked only for the cause, go to Phase 6. When the repository is still on its base branch (`develop`, `main`), ask first whether to fix it here: the fix normally belongs on a branch for its ticket.
+Go through this phase when the calling skill or the user wants the bug fixed now. When the user asked only for the cause, go to Phase 6. When the repository is still on a shared branch, marked `(shared)` by `adria base` or, when that fails, named `develop`, `main` or `master`, ask first whether to fix it here: the fix normally belongs on a branch for its ticket.
 
 Write the regression test **before the fix**, but only if there is a **correct seam** for it.
 

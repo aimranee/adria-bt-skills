@@ -8,7 +8,7 @@ Two-axis review of the diff between a fixed point and `HEAD`:
 - **Standards**: does the code conform to the repository's documented coding standards?
 - **Spec**: does the code faithfully implement the ticket and its spec?
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. It reports and changes nothing: the fixes come after, from the user or the calling skill.
+Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. It reports and changes no code: the fixes come after, from the user or the calling skill.
 
 Speak to the user, and write the report, in the language the user writes in, French or English.
 
@@ -31,9 +31,16 @@ If the tool is not available, ask in plain text with numbered options.
 
 **Repositories.** The working folder when it is a git repository, else each of its immediate sub-folders holding a `.git`: a product folder often groups several repositories.
 
-**Fixed point**, in each repository. Whatever the user said is the fixed point (a commit SHA, branch name, tag, `HEAD~5`, etc.). If they gave none, it is the repository's base branch: `origin/develop` when it resolves, else the default branch from `git symbolic-ref --short refs/remotes/origin/HEAD`, else a local `develop`, `main` or `master`. Ask only when none of these resolves.
+**Fixed point**, in each repository. Whatever the user said is the fixed point (a commit SHA, branch name, tag, `HEAD~5`, etc.). If they gave none, it is `origin/<base>`, with the base that `adria base` prints for the repository. If `adria` is not found, here and below, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py"` in its place. The other cases:
 
-When the user names a branch or a pull request to review instead of a fixed point, that branch takes the place of `HEAD` in every command below.
+- The command fails, or says `no origin`: the default branch from `git symbolic-ref --short refs/remotes/origin/HEAD`, else a local `develop`, `main` or `master`, else ask.
+- `base <name>, not on origin`: the local `<name>`.
+- `no base` or `not on a branch`: ask, offering the branches the line says fit equally, else those from `adria base --all`. On a branch marked `(work)`, check and record the answer as in the next case.
+- `to confirm, could also be ...`: settle the repositories and the ticket first, as in step 2. Then, before using the base, and also when another skill called this one, ask "Does `<branch>` go back into `develop`? That is a guess from its history." The options are the base given and the best one or two of the others. Recommend the base given only when nothing contradicts it, such as a ticket that names another client. Check a typed answer with `git -C "<folder>" show-ref --verify --quiet "refs/remotes/origin/<name>"`, and ask again when it is not there. On a branch marked `(work)`, record the answer with `git -C "<folder>" config "branch.<branch>.adriabase" <base>`, and say in a few words that it will not be asked again. On an `(unclear)` one, record nothing: it may be a shared branch, and `/adria-bt:pr` asks that first.
+
+When the user names a branch or a pull request to review instead of a fixed point, that branch takes the place of `HEAD` in every command below. `adria base` only knows the branch checked out: for another one, ask for its base, offering the shared branches from `adria base --all`, and record nothing.
+
+A branch name that holds anything but letters, digits and `. _ / + @ -`, or starts with `-`, goes into no command: say so, and ask the user to check that branch out themselves. Once it is checked out, `HEAD` stands for it, and its base is not recorded.
 
 **Diff command**, once per repository:
 
@@ -46,7 +53,7 @@ Before going further, confirm each fixed point resolves (`git rev-parse <fixed-p
 
 **The ticket.** Its key is the one the user gave, else the one in each repository's branch name, else in its commit messages. Keep only the repositories the calling skill named, or else, when the user gave a key, those whose branch or commits carry it (the whole key: `DEMO-1` is not `DEMO-12`), so that unrelated work is not judged against this ticket. When the repositories carry different keys, each is checked against its own.
 
-Unless the ticket is already in the conversation, read it with `adria ticket get <KEY>`. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" ticket get <KEY>` instead. When that fails, show its `error:` line and run `adria context --json`: if `ready` is false, name what is in `missing` and suggest `/adria-bt:setup`. Then carry on with the local spec, saying the ticket was not read.
+Unless the ticket is already in the conversation, read it with `adria ticket get <KEY>`. When that fails, show its `error:` line and run `adria context --json`: if `ready` is false, name what is in `missing` and suggest `/adria-bt:setup`. Then carry on with the local spec, saying the ticket was not read.
 
 **The local spec.** A path the user passed, else the `.scratch/*/spec.md` that matches the ticket or the branch, in the product folder: the working folder, or its parent when the working folder is one of several sibling repositories. When several could match, ask which.
 
