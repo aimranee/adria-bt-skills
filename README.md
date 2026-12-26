@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/demo.svg" alt="adria-bt in a terminal, four real examples: creating the tickets of a spec in Jira, starting a ticket from a client's branch, opening its pull request, and filling the timesheet" width="560">
+  <img src="assets/demo.svg" alt="adria-bt in a terminal, six real examples: installing the plugin, setting it up, creating the tickets of a spec in Jira, starting a ticket from a client's branch, opening its pull request, and filling the timesheet" width="560">
 </p>
 
 # Skills For Adria-bt Real Engineers
