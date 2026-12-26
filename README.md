@@ -234,17 +234,6 @@ Not proven yet:
 - Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool proposes whoever received your last submitted week, by name, for you to confirm. With no such week, it is submitted in MyTime itself.
 - The hooks firing in a live session, anything on macOS or Linux, and an install on a second machine.
 
-## Development
-
-Python's standard library only: nothing to install.
-
-```bash
-python -m unittest discover -s tests -t .
-python cli/adria.py --help
-```
-
 ## Credits
 
 Written by Aimrane Essakhi. Private repository, all rights reserved: see [LICENSE](LICENSE).
-
-Most skills are adapted from [Matt Pocock's skills](https://github.com/mattpocock/skills), MIT-licensed and credited in [NOTICE](NOTICE). The idea of a small pack you can read in an afternoon is his.

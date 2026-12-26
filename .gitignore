@@ -5,5 +5,6 @@ credentials.json
 
 # How this project is built with an agent: kept on the author's machine
 /CLAUDE.md
+/GLOSSARY.md
 /docs/
 /.claude/
