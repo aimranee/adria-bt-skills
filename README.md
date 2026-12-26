@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/demo/demo.svg" alt="adria-bt in four steps: install, set up, turn an idea into Jira tickets, then take a ticket from its branch to the pull request and the timesheet" width="560">
+  <img src="assets/demo.svg" alt="adria-bt in four steps: install, set up, turn an idea into Jira tickets, then take a ticket from its branch to the pull request and the timesheet" width="560">
 </p>
 
-# Skills For Teams On Jira, Bitbucket And MyTime
+# Skills For Adria-bt Real Engineers
 
-My Claude Code skills for the work around the code: the ticket, the branch, the commit message, the pull request, the timesheet.
+My Claude Code skills for teams on Jira, Bitbucket and MyTime. They do the work around the code: the ticket, the branch, the commit message, the pull request, the timesheet.
 
 Coding agents write code well. They are bad at everything a team has agreed around it: which epic a ticket goes under, how a branch is named in this repository, where Friday's hours go. They guess, and a wrong guess in Jira is someone else's cleanup.
 
@@ -136,7 +136,7 @@ warning: the subject has no ticket key
 - **It cannot** touch an epic, create a sub-task, move a ticket to done, move someone else's ticket, or update or delete anything.
 - Every write has a dry run that prints the exact requests. Creating tickets, logging hours and submitting a week also need the fingerprint that dry run printed, so what is sent is what you approved.
 
-These rules stop mistakes. They are not a security boundary: see [docs/design.md](docs/design.md).
+These rules stop mistakes. They are not a security boundary: an agent with a shell could still call Jira directly.
 
 ### #5: The timesheet is Friday's chore
 
@@ -234,8 +234,6 @@ Not proven yet:
 - Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool proposes whoever received your last submitted week, by name, for you to confirm. With no such week, it is submitted in MyTime itself.
 - The hooks firing in a live session, anything on macOS or Linux, and an install on a second machine.
 
-The full list is in [docs/design.md](docs/design.md).
-
 ## Development
 
 Python's standard library only: nothing to install.
@@ -243,10 +241,7 @@ Python's standard library only: nothing to install.
 ```bash
 python -m unittest discover -s tests -t .
 python cli/adria.py --help
-python docs/demo/make_demo.py     # rebuild the animation
 ```
-
-The reasons behind the design are in [docs/design.md](docs/design.md).
 
 ## Credits
 
