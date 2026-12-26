@@ -30,7 +30,9 @@
   mytime log PLAN.json --approved FINGERPRINT      create the entries, from the dry-run bytes only
   mytime submit [--week DATE] --dry-run            check a week is full, print what would be submitted
   mytime submit [--week DATE] --approved FINGERPRINT   submit it to the team lead; this cannot be taken back
-  mytime leave [KIND=KEY]                          list or store my leave tickets: holiday, vacation, sick, travel
+  mytime leave [KIND=KEY]                          list or store my leave tickets: holiday, vacation, sick, travel,
+                                                   parental (paternity or maternity leave)
+  mytime leave --find KIND                         search Jira for the shared ticket of a kind; reads only
 
 Plan: {"module": "<name>", "sprint": <id>|"none" (optional),
        "tickets": [{"ref", "type", "summary", "description" (markdown), "blockedBy": [ref or KEY]}]}
@@ -54,7 +56,7 @@ import sys
 
 from . import adf, config, flow, hooks, setup, timesheet
 from .http import ApiError, Client
-from .jira import KEY_RE, Jira, Partial, Refused, block_links, check_plan_shape, open_blockers
+from .jira import KEY_RE, Jira, Partial, Refused, block_links, check_plan_shape, open_blockers, printable
 from .mytime import MyTime, MyTimeError
 
 
@@ -169,7 +171,7 @@ def cmd_sprint_active(args):
 
 def cmd_ticket_get(args):
     f = _jira().issue(args.key)["fields"]
-    print(f"{args.key} [{f['issuetype']['name']}] {f['summary']}")
+    print(f"{args.key} [{f['issuetype']['name']}] {printable(f['summary'])}")
     print(f"status: {f['status']['name']} | assignee: {_name(f.get('assignee'))} | "
           f"parent: {(f.get('parent') or {}).get('key', '-')}")
     for blocking, other in block_links(f):
@@ -186,7 +188,7 @@ def cmd_ticket_mine(args):
     for i in issues:
         f = i["fields"]
         blockers = open_blockers(f, projects)
-        print(f"{i['key']:<11} {f['status']['name']:<13} {f['issuetype']['name']:<11} {f['summary']}"
+        print(f"{i['key']:<11} {f['status']['name']:<13} {f['issuetype']['name']:<11} {printable(f['summary'])}"
               + (f"  (blocked by {', '.join(blockers)})" if blockers else ""))
     print(f"first {MINE_LIMIT} open tickets, most recently updated; there may be more" if len(issues) == MINE_LIMIT
           else f"{len(issues)} open ticket(s)")
@@ -327,6 +329,9 @@ def cmd_mytime_submit(args):
 
 
 def cmd_mytime_leave(args):
+    if args.find:
+        print(timesheet.find_leave(_jira(), args.find))
+        return
     print(timesheet.store_leave(_jira(), args.assignment) if args.assignment else timesheet.render_leave())
 
 
@@ -496,7 +501,10 @@ def _parser():
     mode.add_argument("--approved", metavar="FINGERPRINT", help="the fingerprint the dry run of this week printed")
     s.set_defaults(run=cmd_mytime_submit)
     s = mytime.add_parser("leave")
-    s.add_argument("assignment", nargs="?", metavar="KIND=KEY")
+    mode = s.add_mutually_exclusive_group()
+    mode.add_argument("assignment", nargs="?", metavar="KIND=KEY")
+    mode.add_argument("--find", choices=list(timesheet.LEAVE_TYPES), metavar="KIND",
+                      help="search Jira for the shared ticket of a kind; stores nothing")
     s.set_defaults(run=cmd_mytime_leave)
     return p
 

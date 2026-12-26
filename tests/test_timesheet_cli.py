@@ -196,7 +196,155 @@ class Leave(CliCase):
     def test_leave_stores_and_lists(self):
         self.assertEqual(self.run_main("leave", "holiday=DEMO-9"), (0, "stored: holiday = DEMO-9 (Leave)\n"))
         self.assertEqual(self.run_main("leave"),
-                         (0, "holiday: DEMO-9\nvacation: not set\nsick: not set\ntravel: not set\n"))
+                         (0, "holiday: DEMO-9\nvacation: not set\nsick: not set\ntravel: not set\nparental: not set\n"))
+
+
+class PrintedTitles(CliCase):
+    """A Jira title cannot break, erase or reorder a line of what the user reads; what is sent keeps it."""
+
+    TITLE = "Conge\nannuel\x1b[2K\u0085 \u2028\u2029de\u202e Demo"
+    SHOWN = "Conge annuel [2K de Demo"
+
+    def setUp(self):
+        super().setUp()
+        self.fake.issues["DEMO-9"]["fields"]["summary"] = self.TITLE
+
+    def test_it_is_cleaned_when_stored_and_when_found(self):
+        self.assertEqual(self.run_main("leave", "vacation=DEMO-9"),
+                         (0, f"stored: vacation = DEMO-9 ({self.SHOWN})\n"))
+        self.assertEqual(self.run_main("leave", "--find", "vacation"), (0, f"DEMO-9 {self.SHOWN} [no epic]\n"))
+
+    def test_it_is_cleaned_in_the_dry_run_the_user_approves_and_sent_as_it_is(self):
+        self.run_main("leave", "vacation=DEMO-9")
+        path = Path(config.home()).parent / "plan.json"
+        path.write_text(json.dumps({"entries": [entry(ticket="DEMO-9")]}), encoding="utf-8")
+        code, out = self.run_main("log", str(path), "--dry-run")
+        self.assertEqual(code, 0, out)
+        lines = out.split("\n")
+        self.assertTrue(lines[0].endswith(f'| leave ticket "{self.SHOWN}", assigned to nobody'), lines[0])
+        for hidden in ("\x1b", "\u0085", "\u2028", "\u2029", "\u202e"):
+            self.assertNotIn(hidden, out, repr(hidden))
+        [call] = [line for line in lines if line.startswith("DRY-RUN SaveImputation ")]
+        self.assertEqual(json.loads(call[call.index("{"):])["issue"]["summary"], self.TITLE, "the request shown is exact")
+        code, out = self.run_main("log", str(path), "--approved", self.fingerprint(out))
+        self.assertEqual(code, 0, out)
+        [(_, payload)] = self.app.writes
+        self.assertEqual(payload["issue"]["summary"], self.TITLE)
+
+
+class FindLeave(CliCase):
+    def setUp(self):
+        super().setUp()
+        del self.fake.issues["DEMO-9"]  # each test says which shared tickets there are
+
+    def shared(self, key, summary, parent=None, **more):
+        self.fake.add_ticket(key, summary, parent=parent, **more)
+        self.as_shared(key)
+
+    def find(self, kind):
+        code, out = self.run_main("leave", "--find", kind)
+        self.assertEqual(code, 0, out)
+        return out.splitlines()
+
+    def test_a_shared_ticket_is_shown_with_its_epic(self):
+        self.shared("DEMO-9", "Conges (Vacation leave)", parent="DEMO-1")
+        self.assertEqual(self.find("vacation"), ["DEMO-9 Conges (Vacation leave) [epic DEMO-1]"])
+
+    def test_titles_with_and_without_accents_are_both_found(self):
+        self.shared("DEMO-12", "Congé annuel", parent="DEMO-1")
+        self.shared("DEMO-13", "CONGE ANNUEL", parent="DEMO-1")
+        self.shared("DEMO-14", "Vacances", parent="DEMO-1")
+        self.assertEqual(self.find("vacation"), ["DEMO-12 Congé annuel [epic DEMO-1]",
+                                                 "DEMO-13 CONGE ANNUEL [epic DEMO-1]",
+                                                 "DEMO-14 Vacances [epic DEMO-1]"])
+
+    def test_sick_parental_and_holiday_titles_are_not_vacation_and_show_under_their_own_kind(self):
+        self.shared("DEMO-12", "Congé annuel", parent="DEMO-1")
+        self.shared("DEMO-13", "CONGE MALADIE", parent="DEMO-1")
+        self.shared("DEMO-14", "Congé de paternité", parent="DEMO-1")
+        self.shared("DEMO-15", "Congé (Maternity leave)", parent="DEMO-1")
+        self.shared("DEMO-16", "Congés jours fériés", parent="DEMO-1")
+        self.shared("DEMO-17", "Déplacement client", parent="DEMO-1")
+        for kind, keys in (("vacation", ["DEMO-12"]), ("sick", ["DEMO-13"]), ("parental", ["DEMO-14", "DEMO-15"]),
+                           ("holiday", ["DEMO-16"]), ("travel", ["DEMO-17"])):
+            self.assertEqual([line.split()[0] for line in self.find(kind)], keys, kind)
+
+    def test_a_mission_is_travel_but_a_word_that_only_contains_it_is_not(self):
+        self.shared("DEMO-12", "Déplacement client A", parent="DEMO-1")
+        self.shared("DEMO-13", "Mission client B", parent="DEMO-1")
+        self.shared("DEMO-14", "Travel permissions", parent="DEMO-1")
+        self.shared("DEMO-15", "Permissions and commissions", parent="DEMO-1")
+        self.assertEqual([line.split()[0] for line in self.find("travel")], ["DEMO-12", "DEMO-13", "DEMO-14"])
+
+    def test_only_tickets_that_could_be_stored_are_shown(self):
+        self.shared("DEMO-12", "Conge epic", kind="Epic", level=1)
+        self.shared("DEMO-13", "Conge sub-task", parent="DEMO-5", kind="Sub-task", level=-1)
+        self.shared("DEMO-14", "Conge done", parent="DEMO-1")
+        self.fake.issues["DEMO-14"]["fields"]["status"]["name"] = "Done"
+        self.fake.add_ticket("DEMO-15", "Conge of a colleague", parent="DEMO-1")
+        self.as_shared("DEMO-15")
+        self.fake.issues["DEMO-15"]["fields"]["assignee"] = {"accountId": "acc-other"}
+        self.fake.add_ticket("DEMO-16", "Conge in a software project", parent="DEMO-1")
+        self.fake.issues["DEMO-16"]["fields"].update(assignee=None,
+                                                     project={"key": "DEMO", "projectTypeKey": "software"})
+        self.shared("DEMO-17", "Conge held by me", parent="DEMO-1")
+        self.fake.issues["DEMO-17"]["fields"]["assignee"] = {"accountId": "acc-me"}
+        self.assertEqual(self.find("vacation"), ["DEMO-17 Conge held by me [epic DEMO-1]"])
+
+    def test_tickets_under_an_epic_come_first_then_each_group_by_key_number(self):
+        for key, parent in (("DEMO-100", None), ("DEMO-30", "DEMO-1"), ("DEMO-12", None), ("DEMO-9", "DEMO-1")):
+            self.shared(key, "Conge annuel", parent=parent)
+        self.assertEqual(self.find("vacation"), ["DEMO-9 Conge annuel [epic DEMO-1]",
+                                                 "DEMO-30 Conge annuel [epic DEMO-1]",
+                                                 "DEMO-12 Conge annuel [no epic]",
+                                                 "DEMO-100 Conge annuel [no epic]"])
+
+    def test_a_ticket_stored_with_another_entry_type_is_not_shown_as_it_could_not_be_stored(self):
+        self.shared("DEMO-12", "Conges et deplacements", parent="DEMO-1")
+        self.run_main("leave", "travel=DEMO-12")
+        self.assertEqual(self.find("vacation"), ["no shared vacation ticket found"])
+        self.assertEqual(self.find("travel"), ["DEMO-12 Conges et deplacements [epic DEMO-1]"])
+
+    def test_a_search_that_fills_its_page_says_there_may_be_more(self):
+        for n in range(200, 301):
+            self.shared(f"DEMO-{n}", "Conge maladie", parent="DEMO-1")
+        self.assertEqual(self.find("vacation"), ["no shared vacation ticket found",
+                                                 "only the first 100 matches were read; there may be more"])
+
+    def test_nothing_found_is_said_and_is_not_an_error(self):
+        self.shared("DEMO-13", "Conge maladie", parent="DEMO-1")
+        self.assertEqual(self.find("vacation"), ["no shared vacation ticket found"])
+        self.assertEqual(self.find("travel"), ["no shared travel ticket found"])
+
+    def test_nothing_is_stored_and_no_write_is_sent(self):
+        self.shared("DEMO-9", "Conge annuel", parent="DEMO-1")
+        self.find("vacation")
+        self.assertFalse((config.home() / "profile.json").exists())
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(self.app.calls, [])
+
+    def test_find_takes_no_assignment_and_only_a_known_kind(self):
+        for argv in (["--find", "vacation", "vacation=DEMO-9"], ["vacation=DEMO-9", "--find", "vacation"],
+                     ["--find", "party"], ["--find"]):
+            with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(io.StringIO()):
+                self.run_main("leave", *argv)
+            self.assertEqual(ctx.exception.code, 1, argv)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_the_query_holds_both_spellings_of_every_french_word(self):
+        wanted = {"holiday": ["ferie", "férié", "holiday"],
+                  "vacation": ["conge", "congé", "vacation", "vacance", "leave"],
+                  "sick": ["maladie", "sick"],
+                  "travel": ["deplacement", "déplacement", "mission", "travel"],
+                  "parental": ["paternite", "paternité", "maternite", "maternité", "paternity", "maternity",
+                               "parental"]}
+        for kind, words in wanted.items():
+            self.fake.calls.clear()
+            self.find(kind)
+            [jql] = [body["jql"] for _, path, body in self.fake.calls if path == "/rest/api/3/search/jql"]
+            terms = " OR ".join(f'summary ~ "{word}*"' for word in words)
+            self.assertEqual(jql, "projectType = business AND issuetype not in subTaskIssueTypes() AND "
+                                  f"statusCategory != Done AND ({terms}) ORDER BY key", kind)
 
 
 class Submit(CliCase):

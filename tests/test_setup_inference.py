@@ -161,6 +161,21 @@ class Stages(unittest.TestCase):
                                   "blocked": "BLOCKED"})
         self.assertEqual(choices, [])
 
+    def test_a_french_blocked_status_is_not_offered_as_the_review(self):
+        flow = statuses(("A faire", "new"), ("En cours", "indeterminate"), ("Bloqué", "indeterminate"),
+                        ("Recette", "indeterminate"), ("Terminé", "done"))
+        stages, choices = S.infer_stages(flow, {})
+        self.assertEqual(stages, {"todo": "A faire", "doing": "En cours", "review": "Recette", "done": "Terminé",
+                                  "blocked": "Bloqué"})
+        self.assertEqual(choices, [])
+
+    def test_an_unblocked_status_is_not_a_blocked_one(self):
+        flow = statuses(("A faire", "new"), ("En cours", "indeterminate"), ("Débloqué", "indeterminate"),
+                        ("Terminé", "done"))
+        stages, choices = S.infer_stages(flow, {})
+        self.assertEqual(stages, {"todo": "A faire", "doing": "En cours", "review": "Débloqué", "done": "Terminé"})
+        self.assertEqual(choices, [])
+
     def test_several_candidates_become_a_choice_with_the_candidates(self):
         flow = statuses(("To Do", "new"), ("In Progress", "indeterminate"), ("Test", "indeterminate"),
                         ("Costing", "indeterminate"), ("Done", "done"), ("Cancelled", "done"))

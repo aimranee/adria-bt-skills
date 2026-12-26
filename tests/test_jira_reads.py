@@ -131,6 +131,16 @@ class TicketMine(unittest.TestCase):
         self.assertEqual(path, "/rest/api/3/search/jql")
         self.assertIn("issuelinks", body["fields"])
 
+    def test_a_title_stays_on_its_line_in_ticket_mine_and_ticket_get(self):
+        self.ticket("DEMO-12")
+        self.fake.issues["DEMO-12"]["fields"]["summary"] = "Demo-App: Add\u2028it\x1b[2K\u202e now"
+        self.assertEqual(self.lines()["DEMO-12"],
+                         "DEMO-12     To Do         Story       Demo-App: Add it [2K now")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(commands.main(["ticket", "get", "DEMO-12"]), 0, out.getvalue())
+        self.assertEqual(out.getvalue().split("\n")[0], "DEMO-12 [Story] Demo-App: Add it [2K now")
+
     def test_every_open_blocker_is_named_and_a_done_one_is_not(self):
         self.configure()
         self.ticket("DEMO-12", status="In Progress", assignee="acc-other")

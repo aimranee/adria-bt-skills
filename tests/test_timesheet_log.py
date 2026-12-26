@@ -138,6 +138,7 @@ class Plan(TimesheetCase):
                 timesheet.prepare_log(Jira(self.fake.client()), self.mytime(), plan, TODAY)
         for bad in (entry("16/11/2026"), entry("20261116"), entry("2026-02-30"), entry(ticket="demo-5"),
                     entry(description=""), entry(description="two\nlines"), entry(description=None),
+                    entry(description="a\x1b[2Kb"), entry(description="a\u2028b"), entry(description="a\u202eb"),
                     entry(Type="REMOTE"), {"date": MON, "issue": "DEMO-5", "hours": 8, "description": "x"}):
             self.refused(bad)
         self.assertEqual(self.app.writes, [])
@@ -203,6 +204,12 @@ class LeaveTickets(TimesheetCase):
     def test_a_leave_ticket_needs_no_assignee_and_gets_its_type_whatever_the_plan_says(self):
         self.leave(holiday="DEMO-9")
         payload = self.prepare(entry(ticket="DEMO-9", type="REMOTE")).items[0][2]
+        self.assertEqual(payload["type"], {"value": "HORS_PRODUCTION", "label": "Transversal Activities"})
+
+    def test_a_parental_leave_ticket_is_stored_and_logged_as_transversal(self):
+        self.assertEqual(timesheet.store_leave(Jira(self.fake.client()), "parental=DEMO-9"),
+                         "stored: parental = DEMO-9 (Leave)")
+        payload = self.prepare(entry(ticket="DEMO-9")).items[0][2]
         self.assertEqual(payload["type"], {"value": "HORS_PRODUCTION", "label": "Transversal Activities"})
 
     def test_travel_is_logged_as_deplacement(self):
@@ -302,7 +309,8 @@ class LeaveStore(TimesheetCase):
 
     def test_a_ticket_is_stored_for_a_kind_and_listed(self):
         self.assertEqual(self.store("holiday=DEMO-9"), "stored: holiday = DEMO-9 (Leave)")
-        self.assertEqual(timesheet.render_leave(), "holiday: DEMO-9\nvacation: not set\nsick: not set\ntravel: not set")
+        self.assertEqual(timesheet.render_leave(),
+                         "holiday: DEMO-9\nvacation: not set\nsick: not set\ntravel: not set\nparental: not set")
 
     def test_storing_keeps_the_rest_of_the_profile_and_the_other_kinds(self):
         config.write_json(config.home() / "profile.json", {"accountId": "acc-me", "leave": {"sick": "DEMO-7"}})
@@ -360,6 +368,13 @@ class LeaveStore(TimesheetCase):
         self.before = {"holiday": "DEMO-9"}
         self.assertEqual(self.refused("travel=DEMO-9"),
                          "DEMO-9 is stored for holiday: travel is logged as DEPLACEMENT, so it needs its own ticket")
+
+    def test_travel_and_parental_leave_cannot_share_a_ticket_whichever_comes_first(self):
+        for first, second in (("travel", "parental"), ("parental", "travel")):
+            self.leave(**{first: "DEMO-9"})
+            self.before = {first: "DEMO-9"}
+            self.assertEqual(self.refused(f"{second}=DEMO-9"),
+                             f"DEMO-9 is stored for {first}: travel is logged as DEPLACEMENT, so it needs its own ticket")
 
     def test_a_stored_value_that_is_not_a_ticket_key_stops_with_the_file_to_fix(self):
         self.leave(holiday="not a key")

@@ -4,6 +4,7 @@ Every rule here is checked before anything is sent. A plan that breaks a rule is
 """
 import json
 import re
+import unicodedata
 from urllib.parse import quote
 
 from . import adf
@@ -20,6 +21,8 @@ MOVABLE_LEVELS = (0, -1)   # a standard ticket, a sub-task
 DONE_CATEGORY = "done"
 SUMMARY_MAX = 255
 SPRINT_FIELD_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
+# control, format, line and paragraph separator: what can break, erase or reorder a printed line
+HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
 KEYS_PER_SEARCH = 50
 TICKET_FIELDS = ["summary", "project", "issuetype", "parent"]
 
@@ -49,6 +52,12 @@ def describe(error):
     if isinstance(error, ApiError):
         return str(error)
     return f"{type(error).__name__}: {error}"
+
+
+def printable(text):
+    """A title from Jira, made safe to print on one line: each hidden character becomes a space, and runs of spaces
+    collapse. For what is shown only, never for what is sent."""
+    return re.sub(" {2,}", " ", "".join(" " if unicodedata.category(c) in HIDDEN_CATEGORIES else c for c in text or ""))
 
 
 def block_links(fields):

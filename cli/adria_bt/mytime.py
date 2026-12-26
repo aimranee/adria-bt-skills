@@ -15,9 +15,10 @@ is an error, never an empty result: an unread week must not look like an empty o
 import datetime as dt
 import json
 import re
+import unicodedata
 
 from .http import ApiError
-from .jira import Refused
+from .jira import HIDDEN_CATEGORIES, Refused
 
 TOKEN_PATH = "/rest/internal/2/forge/context/token"
 GRAPHQL_PATH = "/gateway/api/graphql"
@@ -141,7 +142,10 @@ class MyTime:
         NotSaved, or an ApiError with a 4xx status: not carried out. Any other exception: it may have been."""
         self._guard(function_key, self.WRITE_FUNCTIONS, "writes")
         if self.dry_run:
-            self.out(f"DRY-RUN {function_key} contextToken=<redacted> {json.dumps(payload, ensure_ascii=False)}")
+            # a Jira title in it must not break or reorder the line; a JSON escape keeps the request shown exact
+            shown = "".join(json.dumps(c)[1:-1] if unicodedata.category(c) in HIDDEN_CATEGORIES else c
+                            for c in json.dumps(payload, ensure_ascii=False))
+            self.out(f"DRY-RUN {function_key} contextToken=<redacted> {shown}")
             return None
         body = self._invoke(function_key, payload)
         if isinstance(body, dict) and (body.get("error") or str(body.get("message", "")).startswith("ERR-")):

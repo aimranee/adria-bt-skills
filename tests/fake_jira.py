@@ -93,7 +93,7 @@ class FakeJira:
             return self._ok({"issueTypes": [{"name": "Story", "hierarchyLevel": 0}, {"name": "Bug", "hierarchyLevel": 0},
                                             {"name": "Epic", "hierarchyLevel": 1}, {"name": "Sub-task", "hierarchyLevel": -1}]})
         if bare == "/rest/api/3/search/jql":
-            return self._search(body["jql"], body.get("maxResults", 50))
+            return self._search(body["jql"], body.get("maxResults", 50), body.get("fields", []))
         if bare == "/rest/api/3/field":
             return self._ok(self.fields)
         if bare == "/rest/api/3/project/search":
@@ -160,7 +160,15 @@ class FakeJira:
     def _category(self, status):
         return next((s["statusCategory"]["key"] for s in self.workflow if s["name"] == status), None)
 
-    def _search(self, jql, limit):
+    def _search(self, jql, limit, fields):
+        terms = re.findall(r'summary ~ "([^"]*)\*"', jql)
+        if terms:  # as the real one: a wildcard term starts a word and is accent-sensitive; only the fields asked for
+            found = [self._shown(k) for k, v in self.issues.items()
+                     if any(re.search(r"\b" + re.escape(t), (v["fields"]["summary"] or "").lower()) for t in terms)
+                     and not ("statusCategory != Done" in jql
+                              and self._category(v["fields"]["status"]["name"]) == "done")]
+            return self._ok({"issues": [{"key": i["key"], "fields": {n: i["fields"].get(n) for n in fields}}
+                                        for i in found[:limit]]})
         if "statusCategory != Done ORDER BY updated" in jql:   # ticket mine
             scope = re.match(r"project = (\S+) AND ", jql)
             mine = [k for k, v in self.issues.items()

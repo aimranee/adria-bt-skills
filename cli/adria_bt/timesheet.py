@@ -5,11 +5,12 @@ Company rules: 8 hours every weekday, whole hours only, and a public holiday sti
 import datetime as dt
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from . import config
 from .http import ApiError
-from .jira import KEY_RE, Partial, Refused, describe
+from .jira import HIDDEN_CATEGORIES, KEY_RE, Partial, Refused, describe, printable
 from .mytime import MyTimeError, NotSaved, date_slashes
 
 DAY_HOURS = 8
@@ -19,7 +20,7 @@ TYPES = {"NORMAL": "In Office", "REMOTE": "Remote", "DEPLACEMENT": "Deplacement"
 # Leave is logged on company-wide tickets assigned to nobody. Which ones is per-user configuration; what may be one is
 # not: see _not_a_leave_ticket.
 LEAVE_TYPES = {"holiday": "HORS_PRODUCTION", "vacation": "HORS_PRODUCTION", "sick": "HORS_PRODUCTION",
-               "travel": "DEPLACEMENT"}
+               "travel": "DEPLACEMENT", "parental": "HORS_PRODUCTION"}
 ENTRY_FIELDS = ("date", "ticket", "hours", "description", "type")
 
 
@@ -130,6 +131,11 @@ def _not_a_leave_ticket(fields, account):
     return ", ".join(why) or None
 
 
+def _clashing(stored, kind, key):
+    """The kinds `key` is already stored for that are logged with another type, so it cannot be `kind`'s too."""
+    return [k for k, v in stored.items() if v == key and k != kind and LEAVE_TYPES[k] != LEAVE_TYPES[kind]]
+
+
 def store_leave(jira, assignment):
     """Store one `kind=KEY` in the user's profile, after checking the ticket can be a leave ticket. -> the line
     saying so."""
@@ -137,7 +143,7 @@ def store_leave(jira, assignment):
     if kind not in LEAVE_TYPES or not KEY_RE.fullmatch(key):
         raise Refused(f"expected <kind>=<KEY>, with a kind of {', '.join(LEAVE_TYPES)}; got {assignment!r}")
     stored = leave_tickets()
-    shared = [k for k, v in stored.items() if v == key and k != kind and LEAVE_TYPES[k] != LEAVE_TYPES[kind]]
+    shared = _clashing(stored, kind, key)
     if shared:
         raise Refused(f"{key} is stored for {', '.join(shared)}: travel is logged as DEPLACEMENT, "
                       "so it needs its own ticket")
@@ -155,12 +161,57 @@ def store_leave(jira, assignment):
     profile = config.read_json(path)
     profile["leave"] = {**stored, kind: key}
     config.write_json(path, profile)
-    return f"stored: {kind} = {key} ({fields['summary']})"
+    return f"stored: {kind} = {key} ({printable(fields['summary'])})"
 
 
 def render_leave():
     stored = leave_tickets()
     return "\n".join(f"{kind}: {stored.get(kind, 'not set')}" for kind in LEAVE_TYPES)
+
+
+FIND_LIMIT = 100
+# The title words of each kind. Jira's wildcard search is accent-sensitive, so both spellings are searched.
+LEAVE_WORDS = {
+    "holiday": ("ferie", "férié", "holiday"),
+    "vacation": ("conge", "congé", "vacation", "vacance", "leave"),
+    "sick": ("maladie", "sick"),
+    "travel": ("deplacement", "déplacement", "mission", "travel"),
+    "parental": ("paternite", "paternité", "maternite", "maternité", "paternity", "maternity", "parental")}
+
+
+def _plain(text):
+    """Lower case, accents removed."""
+    return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+
+
+def _kinds_named(title):
+    """The kinds of leave a title names. Sick, parental and holiday titles say "conge" or "leave" too, so those
+    are not vacation."""
+    title = _plain(title)
+    kinds = {kind for kind, words in LEAVE_WORDS.items() if any(re.search(rf"\b{_plain(w)}", title) for w in words)}
+    return kinds - {"vacation"} if kinds & {"sick", "parental", "holiday"} else kinds
+
+
+def find_leave(jira, kind):
+    """One line per ticket that could be stored as the `kind` leave ticket. Reads only."""
+    words = " OR ".join(f'summary ~ "{word}*"' for word in LEAVE_WORDS[kind])
+    issues = jira.search("projectType = business AND issuetype not in subTaskIssueTypes() AND statusCategory != Done "
+                         f"AND ({words}) ORDER BY key", ["summary", "parent", "issuetype", "assignee", "project"],
+                         FIND_LIMIT)
+    account, stored = jira.me()["accountId"], leave_tickets()
+    found = [i for i in issues if kind in _kinds_named(i["fields"]["summary"])
+             and not _not_a_leave_ticket(i["fields"], account) and not _clashing(stored, kind, i["key"])]
+    # tickets under an epic first, then by key number
+    found.sort(key=lambda i: (not i["fields"].get("parent"), _project_of(i["key"]), int(i["key"].rsplit("-", 1)[1])))
+    lines = []
+    for i in found:
+        parent = i["fields"].get("parent")
+        under = f"epic {parent['key']}" if parent else "no epic"
+        lines.append(f"{i['key']} {printable(i['fields']['summary'])} [{under}]")
+    lines = lines or [f"no shared {kind} ticket found"]
+    if len(issues) == FIND_LIMIT:
+        lines.append(f"only the first {FIND_LIMIT} matches were read; there may be more")
+    return "\n".join(lines)
 
 
 # ---------- sending ----------
@@ -232,8 +283,9 @@ def _check_shape(plan):
             errors.append(f"{where}: hours must be a whole number from 1 to {DAY_HOURS}")
             hours = None
         text = raw.get("description")
-        if not (isinstance(text, str) and text.strip() and "\n" not in text.strip()):
-            errors.append(f"{where}: description must be one non-empty line")
+        if not (isinstance(text, str) and text.strip()) or any(unicodedata.category(c) in HIDDEN_CATEGORIES
+                                                               for c in text.strip()):
+            errors.append(f"{where}: description must be one non-empty line, with no hidden character")
             text = ""
         kind = raw.get("type", "NORMAL")
         if not (isinstance(kind, str) and kind in TYPES):
@@ -349,7 +401,7 @@ def prepare_log(jira, mytime, plan, today):
         shown = f"{date} {key} {hours}h {TYPES.get(kind) or kind} [{line['label']}] | {e['description']}"
         if key in leave_kinds:  # the one entry on a ticket that is not the user's: say which and whose
             holder = "you" if fields.get("assignee") else "nobody"
-            shown += f' | leave ticket "{fields["summary"]}", assigned to {holder}'
+            shown += f' | leave ticket "{printable(fields["summary"])}", assigned to {holder}'
         lines.append(shown)
         items.append((f"{date} {key} {hours}h", "SaveImputation", payload))
     for date, hours in sorted(planned.items()):

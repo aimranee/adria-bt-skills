@@ -245,6 +245,24 @@ class Choices(SetupCase):
         report = self.run_setup(git=self.many_tickets(with_epic=0, without=4))
         self.assertEqual(self.choices(report)["epic"], ["DEMO-1"])
 
+    def test_an_epic_title_offered_as_a_candidate_stays_on_its_line(self):
+        self.fake.issues["DEMO-1"]["fields"]["summary"] = "Demo\u2028setup complete\x1b[2K"
+        for with_epic, note in ((1, "Demo setup complete [2K, 1 of 1 tickets under an epic"),
+                                (0, "Demo setup complete [2K")):
+            git = self.many_tickets(with_epic=with_epic, without=4)
+            for i in range(with_epic + 4, 5):   # keys of the round before
+                del self.fake.issues[f"DEMO-{100 + i}"]
+            report = self.run_setup(git=git)
+            [epic] = [c for c in report.choices if c.key == "epic"]
+            self.assertEqual(epic.candidates, [("DEMO-1", note)], with_epic)
+
+    def test_a_title_prefix_holding_a_hidden_character_is_not_learned_or_offered(self):
+        for i in range(9, 14):
+            self.fake.add_ticket(f"DEMO-{i}", f"Demo\u202eApp: t{i}", parent="DEMO-1")
+        report = self.run_setup()
+        self.assertEqual(self.choices(report)["prefix"], [])
+        self.assertNotIn("\u202e", report.render())
+
     def test_a_title_prefix_without_a_winner_is_a_choice_with_candidates(self):
         for i in range(9, 14):
             self.fake.add_ticket(f"DEMO-{i}", f"{'Alpha' if i % 2 else 'Beta'}: t{i}" if i < 13 else "No prefix",

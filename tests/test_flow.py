@@ -55,6 +55,20 @@ class Branch(FlowCase):
         self.assertIn("  demo-backend: hotfix/DEMO-12-add-the-export-button",
                       self.lines("branch", "DEMO-12", "--type", "hotfix"))
 
+    def test_a_french_bug_type_is_a_bugfix_too(self):
+        for name, word in (("Bogue", "bugfix"), ("ANOMALIE", "bugfix"), ("Récit", "feature")):
+            self.ticket(issuetype={"name": name, "hierarchyLevel": 0})
+            self.assertIn(f"  demo-backend: {word}/DEMO-12-add-the-export-button", self.lines("branch", "DEMO-12"), name)
+
+    def test_a_title_cannot_break_the_lines_of_the_branch_or_the_pull_request(self):
+        self.ticket(summary="Demo-App: Add\u2028the\x1b export\u202e button")
+        self.assertEqual(self.lines("branch", "DEMO-12")[0], "DEMO-12: Demo-App: Add the export button (Story, To Do)")
+        self.git = FakeGit(backend())
+        self.git.on["demo-backend"] = "feature/DEMO-12-add-the-export-button"
+        lines = self.lines("pr", "link")
+        self.assertIn("  ticket: DEMO-12 Demo-App: Add the export button", lines)
+        self.assertIn("  title: DEMO-12: Add the export button", lines)
+
     def test_the_summary_is_an_ascii_slug_without_the_module_prefix(self):
         self.ticket(summary="Demo-App : Écran « Rôles » — l'accès à l'œuvre (v2)")
         self.assertIn("  demo-backend: feature/DEMO-12-ecran-roles-l-acces-a-l-oeuvre-v2",

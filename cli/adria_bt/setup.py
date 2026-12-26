@@ -25,6 +25,7 @@ from urllib.parse import urlparse
 from . import config
 from .config import ConfigError, normalize_remote
 from .http import ApiError
+from .jira import printable
 from .mytime import MyTimeError
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
@@ -152,7 +153,7 @@ def clear_winner(ranked, total, minimum=1):
 def title_prefix(summary):
     head, colon, _ = summary.partition(":")
     head = head.strip()
-    return head if colon and head and len(head) <= PREFIX_MAX else None
+    return head if colon and head and head == printable(head) and len(head) <= PREFIX_MAX else None
 
 
 @dataclass
@@ -195,7 +196,7 @@ def canonical_status(statuses, name):
 def infer_stages(statuses, fixed):
     """-> ({stage: status}, [Choice]). `fixed` holds stages already decided (kept or forced).
     todo is the status in category new, done the one in category done; among in-progress ones, doing is
-    named like 'in progress' or 'en cours', blocked like 'block', and a single remaining one is review."""
+    named like 'in progress' or 'en cours', blocked like 'block' or a word starting 'bloqu', and a single remaining one is review."""
     by_category = {c: [s["name"] for s in statuses if s["category"] == c] for c in ("new", "indeterminate", "done")}
     progress = by_category["indeterminate"]
     stages, choices = dict(fixed), []
@@ -212,7 +213,7 @@ def infer_stages(statuses, fixed):
     named = [s for s in progress if re.search(r"in progress|en cours", s, re.I)]
     settle("doing", named, progress, "which status means someone is working on it?")
     if "blocked" not in stages:
-        blocked = [s for s in progress if re.search(r"block", s, re.I)]
+        blocked = [s for s in progress if re.search(r"block|\bbloqu", s, re.I)]
         if len(blocked) == 1:
             stages["blocked"] = blocked[0]
     taken = {stages.get("doing"), stages.get("blocked")}
@@ -807,8 +808,8 @@ class Setup:
             epic = clear_winner(ranked, len(under_epic), minimum=2)
             if epic is None:
                 names = {t.epic: t.epic_summary for t in under_epic}
-                candidates = [(e, f"{names[e]}, {n} of {len(under_epic)} tickets under an epic") for e, n in ranked] or \
-                    self.jira.open_epics(project)
+                candidates = [(e, f"{printable(names[e])}, {n} of {len(under_epic)} tickets under an epic")
+                              for e, n in ranked] or [(e, printable(s)) for e, s in self.jira.open_epics(project)]
                 choices.append(Choice("epic", "which epic holds this module's tickets?", candidates, "<EPIC-KEY>"))
         elif "epic" in self.sets:
             self._check_epic(epic, project)

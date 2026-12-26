@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from . import config, setup
 from .http import ApiError
+from .jira import printable
 
 SLUG_MAX = 50
 PLACEHOLDER_RE = re.compile(r"\{(%s)\}" % "|".join(setup.PLACEHOLDERS))
@@ -84,7 +85,7 @@ def read_ticket(jira, cfg, key):
 
 
 def type_word(fields):
-    return "bugfix" if fields["issuetype"]["name"].lower() == "bug" else "feature"
+    return "bugfix" if fields["issuetype"]["name"].lower() in ("bug", "bogue", "anomalie") else "feature"
 
 
 def sprint_number(cfg, fields):
@@ -257,10 +258,10 @@ def pull_requests(folder, git, connect, base=None, ticket=None, type_=None, spri
             if fields is None:
                 lines.append(f"  ticket: {key} could not be read (HTTP 404)")
             else:
-                lines.append(f"  ticket: {key} {fields['summary']}")
+                lines.append(f"  ticket: {key} {printable(fields['summary'])}")
                 if repo.commit:
                     title, unfilled = fill(repo.commit, {
-                        "key": key, "summary": title_of(fields, prefix), "type": type_ or type_word(fields),
+                        "key": key, "summary": printable(title_of(fields, prefix)), "type": type_ or type_word(fields),
                         "sprint": sprint or sprint_number(folder.cfg, fields)})
                     left, key_left = left + unfilled, key if unfilled else key_left
                     lines.append(f"  title: {title}")
@@ -288,7 +289,7 @@ def branch(folder, jira, key, account_id, type_=None, sprint=None):
         wrong.append(f"is not in module {folder.module_name} (epic {module['epic']})")
     if wrong:
         lines.append(f"warning: {key} " + " and ".join(wrong))
-    lines.append(f"{key}: {fields['summary']} ({fields['issuetype']['name']}, {fields['status']['name']})")
+    lines.append(f"{key}: {printable(fields['summary'])} ({fields['issuetype']['name']}, {fields['status']['name']})")
     values = {"key": key, "type": type_ or type_word(fields), "sprint": sprint or sprint_number(cfg, fields),
               "summary": slug(title_of(fields, module["titlePrefix"]))}
     for repo in folder.repos:
