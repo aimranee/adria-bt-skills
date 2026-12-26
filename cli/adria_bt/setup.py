@@ -357,6 +357,25 @@ class Git:
         out = self._run(folder, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
         return out.strip()[len("origin/"):] if out else None
 
+    def origin_branches(self, folder):
+        """Origin's branches as last fetched, without `origin/`, the most recently committed first."""
+        prefix = "refs/remotes/origin/"
+        out = self._run(folder, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", prefix) or ""
+        # split on the newline only: a ref name may hold other characters that splitlines() breaks on
+        return [ref[len(prefix):] for ref in out.split("\n") if ref and ref != prefix + "HEAD"]
+
+    def distance(self, folder, name):
+        """How many commits of HEAD's own line origin's branch does not contain, None when that cannot be counted.
+        Only the first parents of HEAD are walked, so what was merged into the branch does not move its base. The
+        branch contains all it reaches, through any parent."""
+        out = self._run(folder, "rev-list", "--count", "--first-parent", f"refs/remotes/origin/{name}..HEAD", "--")
+        return int(out) if out else None
+
+    def recorded_base(self, folder, branch):
+        """The base written in this repository's own git config for the branch, None when there is none."""
+        out = self._run(folder, "config", "--local", "--get", f"branch.{branch}.adriabase")
+        return out.strip() if out else None
+
     def ahead_behind(self, folder, branch):
         """(commits not on the remote, commits only on the remote) as of the last fetch or push; None when the
         remote has no such branch."""

@@ -3,11 +3,14 @@
 The fixture repositories are built once for the whole class, with one `git fast-import` per repository
 instead of one process per commit: process start-up is what makes git slow on Windows.
 """
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from adria_bt import flow
 from adria_bt.setup import Git
 
 
@@ -86,6 +89,154 @@ class Repositories(unittest.TestCase):
     def test_no_repository_at_all(self):
         self.assertEqual(Git().repositories(self.empty), [])
         self.assertEqual(Git().repositories(self.empty / "missing"), [])
+
+
+def make_history(folder, commits):
+    """A repository with an origin whose refs hold exactly this history. `commits` is [(ref, name, parents)], oldest
+    first; `parents` is None, a commit's name, or (first parent, merged one). Each commit's date follows the order."""
+    make_repo(folder, "https://bitbucket.org/acme/demo-lines.git")
+    stream, marks = "", {}
+    for mark, (ref, name, parents) in enumerate(commits, 1):
+        marks[name] = mark
+        parents = [] if parents is None else [parents] if isinstance(parents, str) else parents
+        links = "".join(f"{'merge' if i else 'from'} :{marks[p]}\n" for i, p in enumerate(parents))
+        stream += (f"commit {ref}\nmark :{mark}\ncommitter t <t@test> {1700000000 + mark} +0000\n"
+                   f"data {len(name)}\n{name}\n{links}\n")
+    git(folder, "fast-import", "--quiet", stdin=stream.encode())
+
+
+DEVELOP, ACME, RELEASE = "develop", "acme/develop", "acme/release/release1.0.4"
+DOTTED = "bugfix/v1.2/DEMO-3.fix"
+WORKING = "refs/heads/feature/x"
+
+
+class BaseOfABranch(unittest.TestCase):
+    """The distance rule and the recorded base, as `adria base` reads them from real repositories.
+
+        root - d1 - d2 - d3                  origin/develop
+                \\  \\- from-develop (cut from d2)
+                 |- a1 - a2                  origin/acme/develop      - from-acme
+                 |                                                    - updated (then merges d3)
+                 |- g1                       origin/globex/develop and origin/globex/release/2 - from-globex
+                 \\- early                    cut from d1
+        root - r1                            origin/acme/release/release1.0.4
+        origin/integration is d3 having merged from-acme
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.repo = Path(cls.tmp.name) / "demo-lines"
+        remote, head = "refs/remotes/origin/", "refs/heads/"
+        make_history(cls.repo, [
+            (remote + DEVELOP, "root", None),
+            (remote + RELEASE, "r1", "root"),
+            (remote + DEVELOP, "d1", "root"),
+            (remote + ACME, "a1", "d1"),
+            (remote + ACME, "a2", "a1"),
+            (remote + "globex/develop", "g1", "d1"),
+            (head + "feature/early", "e1", "d1"),
+            (remote + DEVELOP, "d2", "d1"),
+            (head + "feature/from-develop", "w1", "d2"),
+            (head + "feature/from-acme", "w2", "a2"),
+            (head + "feature/from-globex", "w3", "g1"),
+            (head + DOTTED, "w4", "a2"),
+            (remote + DEVELOP, "d3", "d2"),
+            (head + "feature/updated", "w5", "a2"),
+            (head + "feature/updated", "update", ("w5", "d3")),
+            (remote + "integration", "merge-back", ("d3", "w2"))])
+        git(cls.repo, "update-ref", remote + "globex/release/2", remote + "globex/develop")
+        git(cls.repo, "symbolic-ref", remote + "HEAD", remote + DEVELOP)
+
+    def on(self, branch, recorded=None):
+        """The first line of `adria base` with `branch` checked out."""
+        git(self.repo, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+        if recorded:
+            git(self.repo, "config", f"branch.{branch}.adriabase", recorded)
+            self.addCleanup(git, self.repo, "config", "--unset", f"branch.{branch}.adriabase")
+        return flow.bases(Git(), self.repo)[0].removeprefix(f"demo-lines: on {branch} (work), ")
+
+    # this origin has lines besides develop, so every base counted from history is to be confirmed
+    FROM_DEVELOP = "base develop, nearest; to confirm, could also be globex/develop, globex/release/2, acme/develop"
+    FROM_ACME = "base acme/develop, nearest; to confirm, could also be develop, globex/develop, globex/release/2"
+
+    def test_cut_from_develop(self):
+        self.assertEqual(self.on("feature/from-develop"), self.FROM_DEVELOP)
+
+    def test_cut_from_a_shared_branch_with_commits_of_its_own(self):
+        self.assertEqual(self.on("feature/from-acme"), self.FROM_ACME)
+
+    def test_merging_develop_into_a_branch_does_not_move_its_base(self):
+        self.assertEqual(self.on("feature/updated"), self.FROM_ACME)
+
+    def test_commits_a_branch_took_in_through_a_merge_count_as_contained(self):
+        git(self.repo, "symbolic-ref", "HEAD", "refs/heads/feature/from-acme")
+        self.assertEqual(Git().distance(self.repo, "integration"), 0)
+
+    def test_a_tie_that_todays_answer_is_part_of(self):
+        self.assertEqual(self.on("feature/early"), self.FROM_DEVELOP)
+
+    def test_a_tie_between_two_others(self):
+        self.assertEqual(self.on("feature/from-globex"), "no base: globex/develop, globex/release/2 fit equally")
+
+    def test_a_recorded_base(self):
+        self.assertEqual(self.on("feature/from-acme", recorded=DEVELOP), "base develop, recorded")
+
+    def test_a_recorded_base_that_origin_no_longer_has(self):
+        self.assertEqual(self.on("feature/from-acme", recorded="acme/gone"), self.FROM_ACME)
+
+    def test_dots_and_slashes_in_the_branch_and_the_base(self):
+        self.assertEqual(self.on(DOTTED, recorded=RELEASE), f"base {RELEASE}, recorded")
+
+    def test_only_the_repositorys_own_config_records_a_base(self):
+        elsewhere = Path(self.tmp.name) / "global-config"
+        elsewhere.write_text('[branch "feature/from-acme"]\n\tadriabase = develop\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(elsewhere)}):
+            self.assertIsNone(Git().recorded_base(self.repo, "feature/from-acme"))
+
+    def test_origins_branches_most_recently_committed_first_without_its_head(self):
+        self.assertEqual(Git().origin_branches(self.repo),
+                         ["integration", DEVELOP, "globex/develop", "globex/release/2", ACME, RELEASE])
+
+    def test_a_branch_origin_does_not_have_has_no_distance(self):
+        self.assertIsNone(Git().distance(self.repo, "acme/gone"))
+
+
+class GuessedBases(unittest.TestCase):
+    """Histories where counting commits points at the wrong branch: the real base is then named to be confirmed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name) / "demo-lines"
+
+    def base(self, *commits):
+        """What `adria base` says of feature/x in this history, origin's default branch being develop."""
+        remote = "refs/remotes/origin/"
+        make_history(self.repo, [(ref if ref.startswith("refs/") else remote + ref, name, parents)
+                                 for ref, name, parents in commits])
+        git(self.repo, "symbolic-ref", remote + "HEAD", remote + DEVELOP)
+        git(self.repo, "symbolic-ref", "HEAD", WORKING)
+        return flow.bases(Git(), self.repo)[0].removeprefix("demo-lines: on feature/x (work), ")
+
+    def test_cut_from_a_client_line_then_merged_into_dev(self):
+        self.assertEqual(self.base(
+            (DEVELOP, "root", None), (DEVELOP, "d1", "root"), (ACME, "a1", "d1"), ("dev", "v1", "d1"),
+            (WORKING, "w1", "a1"), ("dev", "merged", ("v1", "w1")), (WORKING, "w2", "w1")),
+            "base dev, nearest; to confirm, could also be acme/develop, develop")
+
+    def test_a_fix_cut_from_a_release_then_merged_into_develop(self):
+        self.assertEqual(self.base(
+            (DEVELOP, "root", None), (DEVELOP, "d1", "root"), ("acme/release1", "r1", "d1"), (DEVELOP, "d2", "d1"),
+            (WORKING, "f1", "r1"), (DEVELOP, "merged", ("d2", "f1")), (WORKING, "f2", "f1")),
+            "base develop, nearest; to confirm, could also be acme/release1")
+
+    def test_cut_from_a_client_line_that_develop_had_merged_back(self):
+        self.assertEqual(self.base(
+            (DEVELOP, "root", None), (DEVELOP, "d1", "root"), (ACME, "a1", "d1"), (DEVELOP, "d2", "d1"),
+            (DEVELOP, "merged", ("d2", "a1")), (WORKING, "f1", "a1")),
+            "base develop, nearest; to confirm, could also be acme/develop")
 
 
 if __name__ == "__main__":

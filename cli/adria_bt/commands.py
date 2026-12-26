@@ -19,11 +19,15 @@
   ticket create PLAN.json --approved FINGERPRINT   create tickets and their blocker links, only as the dry run showed
   ticket move KEY doing|review [--dry-run]         move one of my tickets
   branch KEY [PATH] [--type WORD] [--sprint N]     the branch to create for a ticket in each repository (read-only)
+  base [PATH] [--all]                              the branch each repository is on and the base it goes back to;
+                                                   needs only git: no configuration, no Jira, no token. --all lists
+                                                   every other shared branch, not the first ten
   commit message KEY --summary TEXT [PATH]         the commit subject for each repository (read-only);
                  [--type WORD] [--sprint N]        same options as branch
   commit check --message TEXT [PATH]               check a message against one repository's convention; warns only
   pr link [PATH] [--base BRANCH] [--ticket KEY]    what to open each repository's pull request with: link, title
-          [--type WORD] [--sprint N]               and whether the branch is pushed; never pushes
+          [--type WORD] [--sprint N]               and whether the branch is pushed; never pushes. --base must be
+                                                   a branch origin has, as last fetched
   hook commit|session                              the plugin's hooks: hook JSON on stdin; local files only, exit 0
   mytime week [--weeks N] [--until DATE] [--json]  my entries, the days under 8h and which weeks are submitted
   mytime log PLAN.json --dry-run                   check entries, print the calls and the plan's fingerprint
@@ -266,6 +270,10 @@ def cmd_branch(args):
     print("\n".join(flow.branch(folder, _jira(), args.key, account, args.type, args.sprint)))
 
 
+def cmd_base(args):
+    print("\n".join(flow.bases(setup.Git(), args.path, every=args.all)))
+
+
 def cmd_commit_message(args):
     folder = flow.open_folder(args.path, setup.Git())
     print("\n".join(flow.commit_messages(folder, _jira, args.key, args.summary, args.type, args.sprint)))
@@ -353,6 +361,13 @@ def _week_count(text):
 def _one_line(text):
     if not text.strip() or "\n" in text or "\r" in text:
         raise argparse.ArgumentTypeError("expected one non-empty line")
+    return text
+
+
+def _base_name(text):
+    if not flow.safe_name(text):
+        raise argparse.ArgumentTypeError(f"{text!r} cannot be a base: give the name of a branch on origin, made of "
+                                         "letters, digits and . _ / + @ -")
     return text
 
 
@@ -458,6 +473,11 @@ def _parser():
     _add_fill_options(s)
     s.set_defaults(run=cmd_branch)
 
+    s = groups.add_parser("base")
+    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("--all", action="store_true")
+    s.set_defaults(run=cmd_base)
+
     commit = groups.add_parser("commit").add_subparsers(dest="action", required=True)
     s = commit.add_parser("message")
     s.add_argument("key", type=_ticket_key)
@@ -473,7 +493,7 @@ def _parser():
     pr = groups.add_parser("pr").add_subparsers(dest="action", required=True)
     s = pr.add_parser("link")
     s.add_argument("path", nargs="?", default=".")
-    s.add_argument("--base", type=_one_line)
+    s.add_argument("--base", type=_base_name)
     s.add_argument("--ticket", type=_ticket_key)
     _add_fill_options(s)
     s.set_defaults(run=cmd_pr_link)

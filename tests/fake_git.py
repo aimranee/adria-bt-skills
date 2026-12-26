@@ -30,6 +30,10 @@ class FakeGit:
         self.on = {}              # {folder: checked out branch}; absent: detached
         self.heads = {}           # {folder: what origin/HEAD names}
         self.sync = {}            # {folder: (ahead, behind)} of the checked out branch; absent: not on the remote
+        self.origin = {}          # {folder: origin's branches, newest first}; absent: every branch of the repository
+        self.ahead = {}           # {folder: {origin branch: commits of HEAD it does not contain}}; absent: 0
+        self.recorded = {}        # {folder: {branch: the base recorded in its git config}}
+        self.counted = []         # the origin branches a distance was asked for
 
     def repositories(self, path):
         return self.repos
@@ -46,6 +50,19 @@ class FakeGit:
 
     def ahead_behind(self, folder, branch):
         return self.sync.get(folder.name)
+
+    def origin_branches(self, folder):
+        if folder.name in self.origin:
+            return self.origin[folder.name]
+        branches = next(r.branches for r in self.repos if r.path == folder)
+        return [b.removeprefix("origin/") for b in branches if b not in ("origin", "HEAD")]
+
+    def distance(self, folder, name):
+        self.counted.append(name)
+        return self.ahead.get(folder.name, {}).get(name, 0)
+
+    def recorded_base(self, folder, branch):
+        return self.recorded.get(folder.name, {}).get(branch)
 
     def user_email(self):
         return "dev@test"
