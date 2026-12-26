@@ -2,7 +2,7 @@
   <img src="assets/demo.svg" alt="adria-bt in a terminal, six real examples: installing the plugin, setting it up, creating the tickets of a spec in Jira, starting a ticket from a client's branch, opening its pull request, and filling the timesheet" width="560">
 </p>
 
-# Skills For Adria-bt Real Engineers
+# Skills for Real Engineers at ADRIA-BT
 
 My Claude Code skills for teams on Jira, Bitbucket and MyTime. They do the work around the code: the ticket, the branch, the commit message, the pull request, the timesheet.
 
