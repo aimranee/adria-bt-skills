@@ -44,7 +44,7 @@ Open Claude Code in the folder that holds your product's repositories and run it
 - Ask which email you sign in to Jira with, recommending the one it found
 - Ask you to create an API token and copy it. It reads the clipboard, so the token never appears in the chat
 - Work out your project, module, epic, role and each repository's commit and branch conventions, from Jira, MyTime and your git history
-- Ask only what it could not work out, show you a draft, and write it when you say yes
+- Ask only what it could not work out, show you a draft, and write it once you approve. You pick an answer or type your own
 
 <details>
 <summary>What that looks like</summary>
@@ -53,13 +53,18 @@ Open Claude Code in the folder that holds your product's repositories and run it
 > /adria-bt:setup
 
 Which email do you sign in to Jira with?
-Recommended: imrane.essakhi@adria-bt.com, your Claude account, and its domain matches the Jira site
+  1. imrane.essakhi@adria-bt.com (Recommended)   your Claude account, and its domain matches the Jira site
+  2. Another address
+  3. Type something else
 
-> yes
+> 1
 
-Create a token with the "Create API token" button, copy it, and reply "done".
+Create a token with the "Create API token" button and copy it. Is it copied? Do not paste it here.
+  1. Done
+  2. I need help
+  3. Type something else
 
-> done
+> 1
 
 Stored the Jira token for Aimrane Essakhi. Here is the draft, nothing is written yet:
 
@@ -70,10 +75,12 @@ Stored the Jira token for Aimrane Essakhi. Here is the draft, nothing is written
 - shop-api commit template: {key}: {summary}          (from your history)
 - shop-api branch template: {type}/{key}-{summary}    (from your history)
 
-Write it?
-Recommended: yes. You can also name any line to change.
+Write this configuration for SHOP, module Storefront? You can also type any line to change.
+  1. Write the configuration (Recommended)
+  2. Write nothing
+  3. Type something else
 
-> yes
+> 1
 
 Setup is complete.
 ```
@@ -90,7 +97,7 @@ The same example all the way: Aimrane wants accountants to export the month's in
 
 | You type | You get |
 |---|---|
-| `/adria-bt:challenge export the month's invoices as CSV` | Rounds of numbered questions, each with a recommended answer. `yes` accepts one. |
+| `/adria-bt:challenge export the month's invoices as CSV` | Rounds of numbered questions, each with a recommended answer. `yes to all` accepts the round. |
 | `/adria-bt:spec` | `.scratch/invoice-csv-export/spec.md`, on your machine only. |
 | `/adria-bt:tickets` | The tickets as Jira will show them, a dry run, then after your yes:<br>`created SHOP-142: Storefront: Export invoices as CSV`<br>`created SHOP-143: Storefront: Add the Export button` |
 | `/adria-bt:start SHOP-142` | The branch `feature/SHOP-142-export-invoices-as-csv`, and the ticket moved to In Progress. |
@@ -112,7 +119,7 @@ The ticket key is written once, by Jira. After that no one types it, and it is t
 
 **The Problem**. You described the feature in two lines, the agent filled the gaps with guesses, and you found out at review.
 
-**The Fix** is [`/adria-bt:challenge`](./skills/challenge/SKILL.md), then [`/adria-bt:spec`](./skills/spec/SKILL.md). It reads the code for the facts, and asks you only the decisions, a few at a time. What nobody decided is listed as open instead of being invented.
+**The Fix** is [`/adria-bt:challenge`](./skills/challenge/SKILL.md), then [`/adria-bt:spec`](./skills/spec/SKILL.md). It reads the code for the facts, and asks you only the decisions, in rounds. What nobody decided is listed as open instead of being invented.
 
 ### #3: The branch and the commit ignore the convention
 
@@ -187,7 +194,8 @@ adria pr link [--ticket KEY]              the link, title and push state of each
 adria mytime week                         my entries, the days under 8h, what is submitted
 adria mytime log PLAN.json --dry-run      then: --approved <fingerprint>
 adria mytime submit --dry-run             then: --approved <fingerprint>
-adria mytime leave [holiday=KEY]          the leave tickets: holidays, vacation, sick days, travel
+adria mytime leave [holiday=KEY]          the leave tickets: holidays, vacation, sick days, travel, parental leave
+adria mytime leave --find vacation        search Jira for the shared ticket of a kind (read-only)
 ```
 
 Exit codes: `0` done, `1` usage, `2` refused and nothing written, `3` error and nothing written, `4` partly written, or sent with an unknown outcome.
