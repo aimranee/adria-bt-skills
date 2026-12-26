@@ -133,7 +133,13 @@ warning: the subject does not fit the commit template of shop-api, "{key}: {summ
 warning: the subject has no ticket key
 ```
 
-### #4: The agent wrote to Jira on its own
+### #4: The work started from the wrong branch
+
+**The Problem**. One product, one branch per client or release: `develop`, `acme/develop`, `acme/release2`. An agent starts everything from `develop`, so a client's fix is built on code that client does not have.
+
+**The Fix**. The branch you are on decides. [`/adria-bt:start`](./skills/start/SKILL.md) starts the ticket from it, shows you which one before creating anything, and points out when the ticket names another client. [`/adria-bt:code-review`](./skills/code-review/SKILL.md) compares with that branch, and [`/adria-bt:pr`](./skills/pr/SKILL.md) opens the pull request back to it. There is nothing to configure. When the names or the history do not settle it, you are asked once.
+
+### #5: The agent wrote to Jira on its own
 
 **The Problem**. One wrong call can close a ticket, rewrite an epic, or submit a timesheet that cannot be taken back.
 
@@ -145,7 +151,7 @@ warning: the subject has no ticket key
 
 These rules stop mistakes. They are not a security boundary: an agent with a shell could still call Jira directly.
 
-### #5: The timesheet is Friday's chore
+### #6: The timesheet is Friday's chore
 
 **The Problem**. You rebuild the week from memory, one entry at a time.
 
@@ -188,6 +194,7 @@ adria ticket mine | get KEY
 adria ticket create PLAN.json --dry-run   then: --approved <fingerprint>
 adria ticket move KEY doing|review [--dry-run]
 adria branch KEY                          the branch name for a ticket, per repository
+adria base                                the branch each repository's work starts from and goes back to
 adria commit message KEY --summary TEXT   the commit subject, per repository
 adria commit check --message TEXT         warns when a message does not fit
 adria pr link [--ticket KEY]              the link, title and push state of each pull request
