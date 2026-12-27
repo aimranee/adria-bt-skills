@@ -88,7 +88,7 @@ function main(argv) {
   if (options.dryRun) return console.log("dry run: nothing was changed"), 0;
 
   if (!python()) console.log("\nwarning: Python 3.9 or later was not found. The plugin's commands need it: install Python, then carry on.");
-  console.log("\nadria-bt is installed. Next:\n" +
+  console.log("\nadria-bt skills is installed. Next:\n" +
     "  1. Open Claude Code in the folder that holds your product's repositories (restart it if it is open).\n" +
     "  2. Type /adria-bt:setup\n" +
     "Lost at any point? Type /adria-bt:ask-aimrane");

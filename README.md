@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="assets/demo.svg" alt="adria-bt in a terminal, six real examples: installing the plugin, setting it up, creating the tickets of a spec in Jira, starting a ticket from a client's branch, opening its pull request, and filling the timesheet" width="560">
+  <img src="assets/demo.svg" alt="adria-bt skills in a terminal, six real examples: installing the plugin, setting it up, creating the tickets of a spec in Jira, starting a ticket from a client's branch, opening its pull request, and filling the timesheet" width="560">
 </p>
 
 # Skills for Real Engineers at ADRIA-BT
 
-My Claude Code skills for teams on Jira, Bitbucket and MyTime. They do the work around the code: the ticket, the branch, the commit message, the pull request, the timesheet.
+My Claude Code skills for the teams of [Adria Business & Technology](https://adria-bt.com) (ADRIA-BT), who work on Jira, Bitbucket and MyTime. They do the work around the code: the ticket, the branch, the commit message, the pull request, the timesheet.
 
 Coding agents write code well. They are bad at everything a team has agreed around it: which epic a ticket goes under, how a branch is named in this repository, where Friday's hours go. They guess, and a wrong guess in Jira is someone else's cleanup.
 
-adria-bt learns those conventions once per product, then every skill follows them. Each skill is small, asks before it writes, and ends by proposing the next command. Nothing reaches Jira, git or MyTime without your yes.
+adria-bt skills learns those conventions once per product, then every skill follows them. Each skill is small, asks before it writes, and ends by proposing the next command. Nothing reaches Jira, git or MyTime without your yes.
 
 ## Installation (30-second setup)
 
@@ -251,4 +251,6 @@ Not proven yet:
 
 ## Credits
 
-Written by Aimrane Essakhi. Private repository, all rights reserved: see [LICENSE](LICENSE).
+adria-bt skills was written by Aimrane Essakhi, for the teams of [Adria Business & Technology](https://adria-bt.com) (ADRIA-BT). Most of its skills are adapted from Matt Pocock's skills pack: see [NOTICE](NOTICE).
+
+Private repository, all rights reserved: see [LICENSE](LICENSE).

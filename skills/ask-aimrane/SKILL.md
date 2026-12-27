@@ -70,4 +70,5 @@ For a skill off the route, name the step it leads back to instead. Whenever you 
 
 - **A question about the pack** ("can I skip the spec?", "comment je crée une branche ?"): answer it from the SKILL.md you just read, then give the command that does it. No status check is needed.
 - **"What can adria-bt do?"**: this is when to show everything, as one table of command and purpose, the route first.
+- **Where the pack comes from** ("who made this?", "c'est basé sur quoi ?", "what does adria-bt mean?"): read the Credits in `${CLAUDE_PLUGIN_ROOT}/README.md` for the author and `${CLAUDE_PLUGIN_ROOT}/NOTICE` for the skills it was adapted from, and answer from those two files only. For anything else, such as how it was built, say that they do not say. Call the pack "adria-bt skills", never just "adria-bt": ADRIA-BT is Adria Business & Technology (https://adria-bt.com), the company whose teams it is made for. No status check is needed.
 - **Something the pack does not do**, such as moving a ticket to `done` or deleting one: say so plainly and where to do it by hand.
