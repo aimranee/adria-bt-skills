@@ -8,7 +8,7 @@ My Claude Code skills for the teams of [Adria Business & Technology](https://adr
 
 Coding agents write code well. They are bad at everything a team has agreed around it: which epic a ticket goes under, how a branch is named in this repository, where Friday's hours go. They guess, and a wrong guess in Jira is someone else's cleanup.
 
-adria-bt skills learns those conventions once per product, then every skill follows them. Each skill is small, asks before it writes, and ends by proposing the next command. Nothing reaches Jira, git or MyTime without your yes.
+adria-bt skills learns those conventions once per product, then every skill follows them. Each skill is small and ends by proposing the next command. Nothing reaches Jira, git or MyTime without your yes.
 
 ## Installation (30-second setup)
 
@@ -119,7 +119,7 @@ The ticket key is written once, by Jira. After that no one types it, and it is t
 
 **The Problem**. You described the feature in two lines, the agent filled the gaps with guesses, and you found out at review.
 
-**The Fix** is [`/adria-bt:challenge`](./skills/challenge/SKILL.md), then [`/adria-bt:spec`](./skills/spec/SKILL.md). It reads the code for the facts, and asks you only the decisions, in rounds. What nobody decided is listed as open instead of being invented.
+**The Fix** is [`/adria-bt:challenge`](./skills/challenge/SKILL.md), then [`/adria-bt:spec`](./skills/spec/SKILL.md). It reads the code for the facts, and asks you only the decisions, in rounds. What nobody decided is listed as open instead of being invented. When the words themselves are not settled, [`/adria-bt:challenge-with-docs`](./skills/challenge-with-docs/SKILL.md) is the same challenge with a memory: it reads each repository's glossary and decision records first, and writes them as your answers settle them.
 
 ### #3: The branch and the commit ignore the convention
 
@@ -163,6 +163,7 @@ These rules stop mistakes. They are not a security boundary: an agent with a she
 
 **User-invoked**
 
+- **[challenge-with-docs](./skills/challenge-with-docs/SKILL.md)**: The challenge, reading each repository's glossary and decision records first and writing them as it goes.
 - **[spec](./skills/spec/SKILL.md)**: Write the conversation up as a spec in `.scratch/<feature>/spec.md`.
 - **[tickets](./skills/tickets/SKILL.md)**: Split a spec or a conversation into Jira tickets and create them after you approve.
 - **[start](./skills/start/SKILL.md)**: Pick one of your tickets, create its branch in the repositories it touches, move it to in progress.

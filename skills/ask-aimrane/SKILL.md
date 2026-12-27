@@ -10,7 +10,7 @@ Before stating what a skill does, or that a step can be skipped, read `${CLAUDE_
 ## The main route: idea → pull request → timesheet
 
 1. **`/adria-bt:setup`**, once per product folder: Jira token, project, module, epic, and each repository's commit and branch conventions. Safe to run again.
-2. **`/adria-bt:challenge`** puts the idea through rounds of hard questions until nothing is left assumed. It works before setup too.
+2. **`/adria-bt:challenge`** puts the idea through rounds of hard questions until nothing is left assumed. It works before setup too. **`/adria-bt:challenge-with-docs`** is the same challenge, reading the glossary and the decision records first and writing them as it goes: prefer it when the words for the thing are not settled, when the repository has a glossary to respect, or to document a repository that has none.
 3. **`/adria-bt:spec`** writes the settled conversation up in `.scratch/<feature>/spec.md`, which stays on this machine. **Small work skips it**: go from `challenge` straight to `tickets`.
 4. **`/adria-bt:tickets`** splits the spec or the conversation into Jira tickets under the module's epic, and creates them once approved.
 5. Then, for each ticket:
