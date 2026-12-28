@@ -4,6 +4,7 @@ Repository (committed):  config/site.json            site-wide constants
 Per user (never committed), under ~/.claude/adria-bt/ or $ADRIA_BT_HOME:
     credentials.json     API tokens
     projects/<KEY>.json  one Jira project: stages, ticket types, sprint field, modules
+    state.json           the plugin version the last session saw
 """
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = ROOT / ".claude-plugin" / "plugin.json"
 STAGES = ("todo", "doing", "review", "done")
 # A Bitbucket Cloud host, then the path. A port is digits followed by two path segments; in the scp form
 # `host:123/repo` the digits are a workspace.
@@ -35,6 +37,11 @@ def _load(path):
 
 def site():
     return _load(ROOT / "config" / "site.json")
+
+
+def manifest():
+    """The plugin's own manifest: the version that is running."""
+    return _load(MANIFEST)
 
 
 def read_json(path):

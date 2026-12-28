@@ -91,6 +91,15 @@ Setup is complete.
 
 Whenever you wonder what comes next, type `/adria-bt:ask-aimrane`.
 
+### Staying up to date
+
+A new version reaches you only when you update. Either way works:
+
+- **Turn on auto-update once.** In Claude Code, type `/plugin`, open **Marketplaces**, pick `aimranee` and switch auto-update on. New versions then install by themselves shortly after a session starts.
+- **Or update when you choose**, by running `npx github:aimranee/adria-bt-skills` again.
+
+After an update, the next session says so in one line, with a link to what changed. To hear about releases by email, open this repository on GitHub and choose **Watch**, **Custom**, **Releases**.
+
 ## One Ticket, Start To Finish
 
 The same example all the way: Aimrane wants accountants to export the month's invoices.

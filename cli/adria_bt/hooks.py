@@ -8,7 +8,7 @@ import re
 import shlex
 import sys
 
-from . import flow, setup
+from . import config, flow, setup
 
 # ---------- reading a shell command ----------
 
@@ -158,17 +158,77 @@ def commit_hook(event, git):
                                  "subject each repository expects."}})
 
 
-SESSION_MAX = 1900   # characters; the whole block stays under 2000
+SESSION_MAX = 1900   # characters; the whole context, an update notice included, stays under 2000
+# The update notice goes into the model's context, so what it quotes must not be able to say anything else.
+VERSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]{0,31}")
+REPOSITORY_RE = re.compile(r"https://[^\s\"'<>]+")
+
+
+def _version(value):
+    """The value when it reads as a version, None for anything else."""
+    return value if isinstance(value, str) and VERSION_RE.fullmatch(value) else None
+
+
+def _numbers(version):
+    """A dot-separated version as integers, None for any other text."""
+    return tuple(map(int, version.split("."))) if re.fullmatch(r"[0-9]+(\.[0-9]+)*", version) else None
+
+
+def _update_notice():
+    """The line that says the plugin was updated since the last session, None when it was not or when in doubt. The
+    version is recorded before it is said, so it is said once, and it only moves forward: a session still on the old
+    plugin records nothing. A version that is not numbers counts as updated when it differs. A state that cannot be
+    read is replaced."""
+    try:
+        manifest = config.manifest()
+        current, path = _version(manifest["version"]), config.home() / "state.json"
+        if not current:
+            return None
+        try:
+            seen = _version(config.read_json(path)["version"])
+        except Exception:
+            seen = None
+        if seen == current:
+            return None
+        if seen:
+            old, new = _numbers(seen), _numbers(current)
+            if old and new and new <= old:
+                return None
+        config.write_json(path, {"version": current})
+        if not seen:
+            return None
+        said, repository = f"adria-bt skills was updated from {seen} to {current}.", manifest.get("repository")
+        linked = (isinstance(repository, str) and len(repository) <= 200 and repository.isprintable()
+                  and REPOSITORY_RE.fullmatch(repository))
+        return f"{said} What changed: {repository}/releases" if linked else said
+    except Exception:   # the folder's configuration is still printed
+        return None
 
 
 def session_hook(event, git):
-    """SessionStart: who the user is here and what the conventions are, from what setup stored."""
+    """SessionStart: who the user is here and what the conventions are, from what setup stored. After an update,
+    one JSON object that also tells the user, else the plain text."""
+    folder = _folder_block(event, git)   # first: if it fails, the notice is not used up
+    notice = _update_notice()
+    if not notice:
+        return _fitted(folder, SESSION_MAX)
+    context = f"{notice}\nTell the user this in one line at the start of your first reply."
+    block = _fitted(folder, SESSION_MAX - len(context) - 2)
+    return json.dumps({
+        "systemMessage": notice,
+        "hookSpecificOutput": {"hookEventName": "SessionStart",
+                               "additionalContext": f"{context}\n\n{block}" if block else context}})
+
+
+def _folder_block(event, git):
+    """What setup stored about the session's folder, as (first lines, one line per repository, last lines); None
+    where there is no repository."""
     ctx = setup.context(event["cwd"], git)
     if not ctx["repos"]:
         return None
     project, module, ticket = ctx["project"], ctx["module"], ctx["ticket"]
     if not project:
-        return "adria-bt: this folder is not configured; /adria-bt:setup configures it."
+        return ["adria-bt: this folder is not configured; /adria-bt:setup configures it."], [], []
     head = ["adria-bt configuration of this folder:",
             f"user: {ctx['user']['name'] or 'unknown'}, role {ctx['user']['role'] or 'not set'}",
             f"project: {project['key']}, module {module['name']}",
@@ -182,10 +242,18 @@ def session_hook(event, git):
         return f'"{template}"' if template else "none stored"
 
     repos = [f"{names[r['remote']]}: commit {quoted(r['commit'])}, branch {quoted(r['branch'])}" for r in ctx["repos"]]
+    return head, repos, tail
+
+
+def _fitted(folder, room):
+    """The folder's block as text of at most `room` characters, leaving out repositories from the end."""
+    if not folder:
+        return None
+    head, repos, tail = folder
     shown = list(repos)
-    while shown and len("\n".join(head + shown + tail)) > SESSION_MAX:
+    while shown and len("\n".join(head + shown + tail)) > room:
         shown.pop()
-        while len("\n".join(head + shown + tail)) > SESSION_MAX - 60 and shown:
+        while len("\n".join(head + shown + tail)) > room - 60 and shown:
             shown.pop()
     if len(shown) < len(repos):
         shown.append(f"{len(repos) - len(shown)} more repositories: run `adria context`")
