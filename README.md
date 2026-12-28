@@ -12,7 +12,7 @@ adria-bt skills learns those conventions once per product, then every skill foll
 
 ## Installation (30-second setup)
 
-You need [Claude Code](https://claude.com/claude-code), Python 3.9 or later, git, and read access to this repository.
+You need [Claude Code](https://claude.com/claude-code), Python 3.9 or later, and git.
 
 ### 1. Get the plugin
 
@@ -252,6 +252,6 @@ Not proven yet:
 
 ## Credits
 
-adria-bt skills was written by Aimrane Essakhi, for the teams of [Adria Business & Technology](https://adria-bt.com) (ADRIA-BT). Most of its skills are adapted from Matt Pocock's skills pack: see [NOTICE](NOTICE).
+adria-bt skills was written by Aimrane Essakhi, for the teams of [Adria Business & Technology](https://adria-bt.com) (ADRIA-BT).
 
-Private repository, all rights reserved: see [LICENSE](LICENSE).
+All rights reserved. You may install and use it: see [LICENSE](LICENSE). Third-party notices are in [NOTICE](NOTICE).
