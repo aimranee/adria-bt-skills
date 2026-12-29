@@ -107,7 +107,7 @@ The same example all the way: Aimrane wants accountants to export the month's in
 | You type | You get |
 |---|---|
 | `/adria-bt:challenge export the month's invoices as CSV` | Rounds of numbered questions, each with a recommended answer. `yes to all` accepts the round. |
-| `/adria-bt:spec` | One question on where the work goes, answered with `SHOP-10 Storefront`, then `.scratch/invoice-csv-export/spec.md`, on your machine only. |
+| `/adria-bt:spec` | Where the work goes, answered with `Create new tickets` and `SHOP-10 Storefront`, then `.scratch/invoice-csv-export/spec.md`, on your machine only. |
 | `/adria-bt:tickets` | The tickets as Jira will show them, a dry run, then after your yes:<br>`created SHOP-142: Storefront: Export invoices as CSV`<br>`created SHOP-143: Storefront: Add the Export button` |
 | `/adria-bt:start SHOP-142` | The branch `feature/SHOP-142-export-invoices-as-csv`, and the ticket moved to In Progress. |
 | `/adria-bt:implement` | The ticket built test-first, reviewed, and committed as<br>`SHOP-142: Add the CSV export endpoint` |
@@ -115,6 +115,15 @@ The same example all the way: Aimrane wants accountants to export the month's in
 | `/adria-bt:mytime` | The week's gaps (`gaps up to 2026-12-18: 2026-12-17 4h, 2026-12-18 8h`), entries proposed from your commits and tickets, written after your yes, and the week submitted when you ask. |
 
 The ticket key is written once, by Jira. After that no one types it, and it is the same everywhere.
+
+### When The Ticket Already Exists
+
+A ticket from your manager or from support needs no new one. Nothing is created, and the ticket's text is never changed.
+
+- **It fits one session**: `/adria-bt:start <KEY>`, then `/adria-bt:diagnose` if it is a bug nobody can explain, `/adria-bt:implement` and `/adria-bt:pr`. For a support ticket, `/adria-bt:pr` also drafts a reply to the client. You post it, or not.
+- **It is bigger, or the feature covers several**: `/adria-bt:spec` asks which tickets, and `/adria-bt:tickets` splits the work into local tickets, in `.scratch/<feature>/tickets.md` on your machine. Each `/adria-bt:implement` builds the next one. All those under one Jira ticket share its branch and its pull request.
+
+The ticket has to be assigned to you in Jira before it can be moved or take hours.
 
 ## Why These Skills Exist
 
@@ -155,7 +164,7 @@ warning: the subject has no ticket key
 **The Fix**. The skills never call Jira or MyTime themselves. They go through one small command line tool that checks its rules first and refuses the whole request when one is broken:
 
 - **It can** create stories and bugs, link blockers, move your own ticket to in progress or in review, log your hours, and submit your week.
-- **It cannot** touch an epic, create a sub-task, move a ticket to done, move someone else's ticket, or update or delete anything.
+- **It cannot** touch an epic, create a sub-task, move a ticket to done, move someone else's ticket, or update or delete anything. It creates no ticket in a project you closed to new ones, nor in a service desk unless you allow it.
 - Every write has a dry run that prints the exact requests. Creating tickets, logging hours and submitting a week also need the fingerprint that dry run printed, so what is sent is what you approved.
 
 These rules stop mistakes. They are not a security boundary: an agent with a shell could still call Jira directly.
@@ -173,10 +182,10 @@ These rules stop mistakes. They are not a security boundary: an agent with a she
 **User-invoked**
 
 - **[challenge-with-docs](./skills/challenge-with-docs/SKILL.md)**: The challenge, reading each repository's glossary and decision records first and writing them as it goes.
-- **[spec](./skills/spec/SKILL.md)**: Choose the project and epic, and write the conversation up as a spec in `.scratch/<feature>/spec.md`.
-- **[tickets](./skills/tickets/SKILL.md)**: Split a spec or a conversation into Jira tickets and create them after you approve.
+- **[spec](./skills/spec/SKILL.md)**: Choose the existing tickets, or the project and epic for new ones, and write the conversation up as a spec in `.scratch/<feature>/spec.md`.
+- **[tickets](./skills/tickets/SKILL.md)**: Split a spec or a conversation into new Jira tickets, or into local tickets under existing ones, after you approve.
 - **[start](./skills/start/SKILL.md)**: Pick one of your tickets, create its branch in the repositories it touches, move it to in progress.
-- **[implement](./skills/implement/SKILL.md)**: Build the ticket on its branch, test-first, then review and commit it.
+- **[implement](./skills/implement/SKILL.md)**: Build the ticket on its branch, or its next local ticket, test-first, then review and commit it.
 - **[pr](./skills/pr/SKILL.md)**: Push the branch, write the pull request title and description, move the ticket to review.
 - **[mytime](./skills/mytime/SKILL.md)**: Fill the gaps in your timesheet from your commits and tickets, and submit a full week when you ask.
 
@@ -203,9 +212,10 @@ adria auth set jira --from-clipboard --email you@company.com
 adria project list                        the Jira projects you can reach
 adria project show KEY                    a project's stages, ticket types and sprints
 adria project setup KEY [--fresh]         change them, or detect them again
+adria project setup KEY --set create=never   create no ticket in this project
 adria epic list [--project KEY]           the epics your tickets are in, with their title prefixes
 adria repo set --commit T --branch T      store a repository's conventions instead of reading its history
-adria ticket mine | get KEY
+adria ticket mine | get KEY [--comments all]
 adria ticket create PLAN.json --dry-run   then: --approved <fingerprint>
 adria ticket move KEY doing|review [--dry-run]
 adria branch KEY                          the branch name for a ticket, per repository
@@ -247,7 +257,7 @@ Everything personal is in `~/.claude/adria-bt/` on your machine. Nothing persona
 |---|---|
 | `credentials.json` | Your Jira email and API token. |
 | `profile.json` | Your account, role, language, ticket detail level and leave tickets. |
-| `projects/<KEY>.json` | One Jira project: its statuses, ticket types, sprint field and language, detected the first time you use the project. |
+| `projects/<KEY>.json` | One Jira project: its statuses, ticket types, sprint field and language, detected the first time you use the project, and whether you closed it to new tickets. |
 | `repos.json` | The commit and branch conventions you set yourself. The others are read from git history. |
 
 Setup adds one rule to your Claude Code settings so the agent's file-reading tool cannot open the token file, and saves a backup of the settings file first.
@@ -256,10 +266,12 @@ Setup adds one rule to your Claude Code settings so the agent's file-reading too
 
 ## Status
 
-An early version, used so far by its author only. The command line tool and its rules are tested (over 500 tests, none touching the network). Every skill has been played out, conversation and commands, against a simulated Jira and MyTime with real git, and graded by an independent reader.
+An early version, used so far by its author only. The command line tool and its rules are tested (over 700 tests, none touching the network). Up to 0.2, every skill was played out, conversation and commands, against a simulated Jira and MyTime with real git, and graded by an independent reader.
 
 Not proven yet:
 
+- The skills as rewritten since: choosing the epic in the spec (0.3) and working under existing tickets (0.4). Their commands are tested, their conversations have not been played out.
+- Moving a service-desk ticket and logging hours on one. The author holds none: try both as dry runs first.
 - A real ticket creation and a real timesheet write through the plugin. Against the real services, both have only been dry-run.
 - Submitting a week for a team whose lead MyTime records as an email address instead of an account. The tool proposes whoever received your last submitted week, by name, for you to confirm. With no such week, it is submitted in MyTime itself.
 - The hooks firing in a live session, anything on macOS or Linux, and an install on a second machine.

@@ -72,16 +72,24 @@ def from_markdown(md):
     return {"type": "doc", "version": 1, "content": content}
 
 
+BLOCKS = ("paragraph", "heading", "codeBlock", "listItem", "taskItem", "bulletList", "orderedList", "taskList",
+          "tableRow", "tableCell", "tableHeader")   # inside another node, each starts its own line
+
+
 def _text(nodes):
     out = []
     for n in nodes or []:
+        if n.get("type") in BLOCKS and out and not out[-1].endswith("\n"):
+            out.append("\n")
         if n.get("type") == "text":
             code = any(m.get("type") == "code" for m in n.get("marks", []))
             out.append(f"`{n['text']}`" if code else n["text"])
         elif n.get("type") == "hardBreak":
             out.append("\n")
-        elif n.get("type") == "mention":
+        elif n.get("type") in ("mention", "emoji"):
             out.append(n.get("attrs", {}).get("text", ""))
+        elif n.get("type") == "inlineCard":   # a pasted link
+            out.append(n.get("attrs", {}).get("url", ""))
         else:
             out.append(_text(n.get("content")))
     return "".join(out)

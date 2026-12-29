@@ -45,6 +45,11 @@ class FakeJira:
         self.projects = ["DEMO", "OTHER"]
         self.names = {}       # {project key: its name}; a key without one is named after itself
         self.project_page = 50
+        self.project_types = {}    # {project key: projectTypeKey}; a key without one is a software project
+        self.cannot_create = set()  # projects where this account has no CREATE_ISSUES permission
+        self.comments = {}         # {ticket key: [comment as Jira returns it]}, oldest first
+        self.comment_page = 100    # the most comments one answer holds
+        self.transitions = {"11": "To Do", "21": "In Progress", "31": "Done", "41": "Validation"}
         self.fields = [{"id": "summary", "schema": {"type": "string"}},
                        {"id": "customfield_1", "name": "Sprint",
                         "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}]
@@ -95,17 +100,27 @@ class FakeJira:
             return self._ok({"accountId": ME, "displayName": "Me", **({"emailAddress": self.email} if self.email else {})})
         m = re.fullmatch(r"/rest/api/3/project/([A-Z]+)", bare)
         if m and m.group(1) in self.projects:
-            return self._ok({"issueTypes": [{"name": "Story", "hierarchyLevel": 0}, {"name": "Bug", "hierarchyLevel": 0},
+            return self._ok({"projectTypeKey": self.project_types.get(m.group(1), "software"), "issueTypes": [{"name": "Story", "hierarchyLevel": 0}, {"name": "Bug", "hierarchyLevel": 0},
                                             {"name": "Epic", "hierarchyLevel": 1}, {"name": "Sub-task", "hierarchyLevel": -1}]})
+        if bare == "/rest/api/3/mypermissions":
+            key = query["projectKey"][0]
+            assert query.get("permissions") == ["CREATE_ISSUES"], path
+            if key not in self.projects:
+                return 404, b'{"errorMessages": ["no project"]}'
+            return self._ok({"permissions": {"CREATE_ISSUES": {"key": "CREATE_ISSUES",
+                                                               "havePermission": key not in self.cannot_create}}})
         if bare == "/rest/api/3/search/jql":
             return self._search(body["jql"], body.get("maxResults", 50), body.get("fields", []))
         if bare == "/rest/api/3/field":
             return self._ok(self.fields)
         if bare == "/rest/api/3/project/search":
             start, size = int(query.get("startAt", ["0"])[0]), min(self.project_page, int(query.get("maxResults", ["50"])[0]))
-            page = self.projects[start:start + size]
-            return self._ok({"values": [{"key": k, "name": self.names.get(k, f"{k} project")} for k in page],
-                             "isLast": start + size >= len(self.projects)})
+            found = [k for k in self.projects
+                     if query.get("action") != ["create"] or k not in self.cannot_create]
+            return self._ok({"values": [{"key": k, "name": self.names.get(k, f"{k} project"),
+                                         "projectTypeKey": self.project_types.get(k, "software")}
+                                        for k in found[start:start + size]],
+                             "isLast": start + size >= len(found)})
         if bare == "/rest/api/3/user":
             who = query["accountId"][0]
             assert query.get("expand") == ["groups"], path
@@ -129,15 +144,21 @@ class FakeJira:
             blocked = self.issues[body["outwardIssue"]["key"]]
             blocked["fields"]["issuelinks"].append({"type": {"name": "Blocks"}, "inwardIssue": body["inwardIssue"]})
             return 201, b""
+        m = re.fullmatch(r"/rest/api/3/issue/([A-Z]+-\d+)/comment", bare)
+        if m and m.group(1) in self.issues and method == "GET":
+            assert query.get("orderBy") == ["-created"], path
+            start, size = int(query["startAt"][0]), min(self.comment_page, int(query["maxResults"][0]))
+            newest = self.comments.get(m.group(1), [])[::-1]
+            return self._ok({"startAt": start, "total": len(newest), "comments": newest[start:start + size]})
         m = re.fullmatch(r"/rest/api/3/issue/([A-Z]+-\d+)(/transitions)?", bare)
         if m and m.group(1) in self.issues:
             issue = self.issues[m.group(1)]
             if not m.group(2):
                 return self._ok(self._shown(m.group(1)))
-            targets = {"11": "To Do", "21": "In Progress", "31": "Done", "41": "Validation"}
+            targets = self.transitions
             if method == "GET":
-                categories = {"To Do": "new", "In Progress": "indeterminate", "Validation": "indeterminate", "Done": "done"}
-                return self._ok({"transitions": [{"id": i, "to": {"name": n, "statusCategory": {"key": categories[n]}}}
+                return self._ok({"transitions": [{"id": i, "to": {"name": n,
+                                                                  "statusCategory": {"key": self._category(n)}}}
                                                  for i, n in targets.items()]})
             if not self.keep_transitions:
                 issue["fields"]["status"]["name"] = targets[body["transition"]["id"]]
@@ -152,6 +173,8 @@ class FakeJira:
         if parent:
             p = self.issues[parent]["fields"]
             f["parent"] = {"key": parent, "fields": {"summary": p["summary"], "issuetype": p["issuetype"]}}
+        project = f["project"]["key"]
+        f["project"] = {"projectTypeKey": self.project_types.get(project, "software"), **f["project"]}
         f["issuelinks"] = [self._linked(link) for link in f.get("issuelinks", [])]
         return {"key": key, "fields": f}
 

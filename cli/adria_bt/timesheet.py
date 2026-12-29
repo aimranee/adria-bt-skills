@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from . import config
 from .http import ApiError
-from .jira import HIDDEN_CATEGORIES, KEY_RE, Partial, Refused, describe, printable
+from .jira import HIDDEN_CATEGORIES, KEY_RE, Partial, Refused, describe, printable, visible
 from .mytime import MyTimeError, NotSaved, date_slashes
 
 DAY_HOURS = 8
@@ -21,7 +21,7 @@ TYPES = {"NORMAL": "In Office", "REMOTE": "Remote", "DEPLACEMENT": "Deplacement"
 # not: see _not_a_leave_ticket.
 LEAVE_TYPES = {"holiday": "HORS_PRODUCTION", "vacation": "HORS_PRODUCTION", "sick": "HORS_PRODUCTION",
                "travel": "DEPLACEMENT", "parental": "HORS_PRODUCTION"}
-ENTRY_FIELDS = ("date", "ticket", "hours", "description", "type")
+ENTRY_FIELDS = ("date", "ticket", "hours", "description", "type", "budgetLine")
 
 
 def holidays():
@@ -291,23 +291,46 @@ def _check_shape(plan):
         if not (isinstance(kind, str) and kind in TYPES):
             errors.append(f"{where}: type {kind!r} is not one of {', '.join(TYPES)}")
             kind = "NORMAL"
+        line = raw.get("budgetLine")
+        if "budgetLine" in raw and not (isinstance(line, str) and line.strip()):
+            errors.append(f"{where}: budgetLine must be the name of a budget line")
+            line = None
         usable.append({"day": day, "date": date, "ticket": ticket, "hours": hours, "description": text.strip(),
-                       "type": kind, "where": where})
+                       "type": kind, "budgetLine": line, "where": where})
     return usable, errors
 
 
-def _budget_line(mytime, ticket, project, cache):
-    """The line the entry is booked on: the ticket's default one by name, else the project's only open one."""
+def _inside(name):
+    """The name of a budget line as shown between brackets: it cannot close them, nor start another entry."""
+    return visible(name).replace("[", "(").replace("]", ")")
+
+
+def _budget_line(mytime, ticket, project, cache, asked=None):
+    """The line the entry is booked on. The ticket's default one by name, which `asked` cannot replace; without one,
+    the open line the entry names in `asked`, else the project's only open one."""
     if project not in cache:
         cache[project] = mytime.phases(project)
     default = mytime.default_phase(ticket)
-    named = [p for p in cache[project] if p["nomPhase"] == default]
-    found = named or [p for p in cache[project] if not p["closed"]]
-    if len(named) == 1 and named[0]["closed"]:
-        raise Refused(f"its default budget line {default!r} is closed")
-    if len(found) != 1:
-        names = f" ({', '.join(p['nomPhase'] for p in found)})" if found else ""
-        raise Refused(f"no default budget line and {len(found)} open ones{names}; set one in MyTime")
+    named = [p for p in cache[project] if p["nomPhase"] == default]   # a default no line has is no default
+    open_lines = [p for p in cache[project] if not p["closed"]]
+    if asked is not None:
+        # one written a little differently is still the ticket's default, for refusing to replace it
+        close = [default] if named else [
+            p["nomPhase"] for p in cache[project] if default and p["nomPhase"].strip().casefold() == default.strip().casefold()]
+        if close and asked not in close:
+            raise Refused(f'its default budget line is {default!r}, not {asked!r}; leave "budgetLine" out')
+        found = [p for p in open_lines if p["nomPhase"] == asked]
+        if len(found) != 1:
+            names = ", ".join(visible(p["nomPhase"]) for p in open_lines) or "none"
+            raise Refused(f"{project} has {len(found) or 'no'} open budget line{'s' if found else ''} named {asked!r}; the open ones: {names}")
+    else:
+        found = named or open_lines
+        if len(named) == 1 and named[0]["closed"]:
+            raise Refused(f"its default budget line {default!r} is closed")
+        if len(found) != 1:
+            names = f" ({', '.join(visible(p['nomPhase']) for p in found)})" if found else ""
+            then = 'name one of them in "budgetLine" of the entry' if found and not named else "set one in MyTime"
+            raise Refused(f"no default budget line and {len(found)} open ones{names}; {then}")
     return {"value": found[0]["idPhase"], "label": found[0]["nomPhase"], "closed": False}
 
 
@@ -385,7 +408,7 @@ def prepare_log(jira, mytime, plan, today):
         if locked:
             errors.append(f"{where}: {locked}")
         try:
-            line = _budget_line(mytime, key, project, phases)
+            line = _budget_line(mytime, key, project, phases, e["budgetLine"])
         except Refused as reason:
             errors.append(f"{where}: {reason}")
             continue
@@ -398,7 +421,7 @@ def prepare_log(jira, mytime, plan, today):
                       "parentKey": (fields.get("parent") or {}).get("key")},
             "spentTimeDate": date, "timeSpent": f"{hours}h", "timeSpentInHours": hours, "phase": line,
             "type": {"value": kind, "label": TYPES[kind]}, "description": e["description"], "projectKey": project}
-        shown = f"{date} {key} {hours}h {TYPES.get(kind) or kind} [{line['label']}] | {e['description']}"
+        shown = f"{date} {key} {hours}h {TYPES.get(kind) or kind} [{_inside(line['label'])}] | {e['description']}"
         if key in leave_kinds:  # the one entry on a ticket that is not the user's: say which and whose
             holder = "you" if fields.get("assignee") else "nobody"
             shown += f' | leave ticket "{printable(fields["summary"])}", assigned to {holder}'

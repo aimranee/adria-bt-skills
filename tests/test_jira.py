@@ -220,6 +220,18 @@ class Move(unittest.TestCase):
         self.assertEqual(self.jira.move(PROJECT, "DEMO-5", "review"), "Validation")
         self.assertEqual([b["transition"]["id"] for _, _, b in self.fake.writes], ["21", "41"])
 
+    def test_with_partial_stages_a_decided_one_is_moved_to(self):
+        cfg = dict(copy.deepcopy(PROJECT), stages={"review": "Validation"})
+        self.assertEqual(self.jira.move(cfg, "DEMO-5", "review"), "Validation")
+
+    def test_nothing_moves_to_done_when_no_done_stage_is_stored(self):
+        for stages in ({"doing": "Done"}, {}):
+            cfg = dict(copy.deepcopy(PROJECT), stages=stages)
+            self.fake.transitions = {"31": "Done"}
+            with self.assertRaises(Refused):
+                self.jira.move(cfg, "DEMO-5", "doing")
+        self.assertEqual(self.fake.writes, [])
+
     def test_already_there_writes_nothing(self):
         self.fake.issues["DEMO-5"]["fields"]["status"]["name"] = "In Progress"
         self.assertIsNone(self.jira.move(PROJECT, "DEMO-5", "doing"), "no move was made")

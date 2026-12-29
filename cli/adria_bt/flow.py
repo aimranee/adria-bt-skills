@@ -22,6 +22,11 @@ CONTRACTION_RE = re.compile(r"(?<=[a-z])['\u2019](?=(?:s|t|re|ve|ll|d|m)\b)")   
 LIGATURES = str.maketrans({"œ": "oe", "æ": "ae", "ß": "ss"})
 TICKET_FIELDS = "summary,status,issuetype,assignee,parent,project"
 # what each placeholder may stand for when a subject is checked against its template
+BUG_TYPES = ("bug", "bogue", "anomalie")
+# Jira's usual names, French ones without their accents
+ORDINARY_TYPES = ("story", "user story", "recit", "task", "tache", "improvement", "amelioration", "new feature",
+                  "nouvelle fonctionnalite", "sub-task", "subtask", "sous-tache")
+BRANCH_WORD_RE = re.compile(r"(%s)[/_-]" % "|".join(setup.CHANGE_WORDS))
 DEFAULT_BRANCHES = ("main", "master")     # where a repository's default branch is looked for
 # the last part of a shared branch's name: a line of work, or an environment everything gets merged into
 SHARED_NAMES = DEFAULT_BRANCHES + ("develop", "dev", "trunk")
@@ -103,7 +108,34 @@ def read_ticket(jira, cfg, key):
 
 
 def type_word(fields):
-    return "bugfix" if fields["issuetype"]["name"].lower() in ("bug", "bogue", "anomalie") else "feature"
+    return "bugfix" if fields["issuetype"]["name"].lower() in BUG_TYPES else "feature"
+
+
+def type_is_unsure(fields):
+    """Whether the issue type's name is neither a known bug nor a known other kind of work."""
+    name = unicodedata.normalize("NFKD", fields["issuetype"]["name"].lower())
+    name = "".join(c for c in name if not unicodedata.combining(c))
+    return name not in BUG_TYPES + ORDINARY_TYPES
+
+
+def keyless_word(branch_name):
+    """The change word of a branch that carries no ticket key at all, None for any other. It settles the type word
+    only for an issue type that does not say."""
+    word = BRANCH_WORD_RE.match(branch_name or "")
+    return word.group(1) if word and not setup.ANY_KEY_RE.search(branch_name) else None
+
+
+def type_from(fields, branch_name):
+    """The {type} word of a ticket whose own branch decides nothing."""
+    return (type_is_unsure(fields) and keyless_word(branch_name)) or type_word(fields)
+
+
+def branch_word(branch_name, key):
+    """The change word the ticket's own branch starts with: what it was made with. None for any other branch."""
+    name = branch_name or ""
+    word = BRANCH_WORD_RE.match(name)
+    whole_key = re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(key), name)
+    return word.group(1) if word and whole_key else None
 
 
 def sprint_number(cfg, fields):
@@ -136,22 +168,28 @@ def _missing_lines(left, key):
 
 # ---------- commit messages ----------
 
-def commit_messages(folder, connect, key, summary, type_=None, sprint=None):
-    """The subject to commit with in each repository. `connect` builds the Jira client: it is called, and the ticket
-    read, only when a template needs something only the ticket knows."""
-    wanted = {name for repo in folder.repos for name in PLACEHOLDER_RE.findall(repo.commit or "")}
-    values = {"key": key, "summary": summary, "type": type_, "sprint": sprint}
-    if ("type" in wanted and not type_) or ("sprint" in wanted and not sprint):
+def commit_messages(folder, git, connect, key, summary, type_=None, sprint=None):
+    """The subject to commit with in each repository. The {type} word is `type_`, else the one the ticket's branch
+    checked out there starts with, else the ticket type's. `connect` builds the Jira client: it is called, and the
+    ticket read, only when a template needs something only the ticket knows."""
+    wanted = [set(PLACEHOLDER_RE.findall(repo.commit or "")) for repo in folder.repos]
+    branches = [git.current_branch(repo.path) if "type" in names and not type_ else None
+                for repo, names in zip(folder.repos, wanted)]
+    words = [type_ or branch_word(source, key) for source in branches]
+    untyped = any("type" in names and not word for names, word in zip(wanted, words))
+    values = {"key": key, "summary": summary, "sprint": sprint}
+    fields = None
+    if untyped or (not sprint and any("sprint" in names for names in wanted)):
         jira = connect()
-        cfg = setup.load_project(lambda: jira, project_of(key), sprints="sprint" in wanted)
+        cfg = setup.load_project(lambda: jira, project_of(key), sprints=any("sprint" in names for names in wanted))
         fields = read_ticket(jira, cfg, key)
-        values.update(type=type_ or type_word(fields), sprint=sprint or sprint_number(cfg, fields))
+        values["sprint"] = sprint or sprint_number(cfg, fields)
     lines, left = [], []
-    for repo in folder.repos:
+    for repo, word, source in zip(folder.repos, words, branches):
         if not repo.commit:
             lines.append(f"{repo.name}: {_none_found('commit', repo.name)}")
             continue
-        subject, unfilled = fill(repo.commit, values)
+        subject, unfilled = fill(repo.commit, {**values, "type": word or (fields and type_from(fields, source))})
         left += unfilled
         lines.append(f"{repo.name}: {subject}")
     return lines + _missing_lines(left, key)
@@ -425,7 +463,8 @@ def pull_requests(folder, git, connect, base=None, ticket=None, type_=None, spri
                 lines.append(f"  ticket: {key} {printable(fields['summary'])}")
                 if repo.commit:
                     title, unfilled = fill(repo.commit, {
-                        "key": key, "summary": printable(title_of(fields)), "type": type_ or type_word(fields),
+                        "key": key, "summary": printable(title_of(fields)),
+                        "type": type_ or branch_word(source, key) or type_from(fields, source),
                         "sprint": sprint or sprint_number(cfg, fields)})
                     left, key_left = left + unfilled, key if unfilled else key_left
                     lines.append(f"  title: {title}")
@@ -449,7 +488,8 @@ def branch(folder, jira, key, account_id, type_=None, sprint=None):
     lines, left = [], []
     if (fields.get("assignee") or {}).get("accountId") != (account_id or jira.me()["accountId"]):
         lines.append(f"warning: {key} is not assigned to you")
-    lines.append(f"{key}: {printable(fields['summary'])} ({fields['issuetype']['name']}, {fields['status']['name']})")
+    lines.append(f"{key}: {printable(fields['summary'])} "
+                 f"({printable(fields['issuetype']['name'])}, {printable(fields['status']['name'])})")
     values = {"key": key, "type": type_ or type_word(fields), "sprint": sprint or sprint_number(cfg, fields),
               "summary": slug(title_of(fields))}
     for repo in folder.repos:
@@ -459,4 +499,6 @@ def branch(folder, jira, key, account_id, type_=None, sprint=None):
         name, unfilled = fill(repo.branch, values)
         left += unfilled
         lines.append(f"  {repo.name}: {name}")
+    if not type_ and any("{type}" in (r.branch or "") for r in folder.repos) and type_is_unsure(fields):
+        lines.append(f'type: to confirm, "{printable(fields["issuetype"]["name"])}" does not say whether it is a bug')
     return lines + _missing_lines(left, key)

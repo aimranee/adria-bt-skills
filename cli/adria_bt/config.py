@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".claude-plugin" / "plugin.json"
 STAGES = ("todo", "doing", "review", "done")
+MOVABLE_STAGES = ("doing", "review")   # the only ones a ticket is moved to; null stored for one: never moved there
 PROJECT_KEY_RE = re.compile(r"[A-Z][A-Z0-9]+")   # fullmatch: a key names a file and goes into URLs and JQL
 # A Bitbucket Cloud host, then the path. A port is digits followed by two path segments; in the scp form
 # `host:123/repo` the digits are a workspace.
@@ -92,9 +93,16 @@ def validate_project(cfg, source="project config"):
     errors = []
     if not PROJECT_KEY_RE.fullmatch(str(cfg.get("key", ""))):
         errors.append("key must be a Jira project key")
-    missing = [s for s in STAGES if not (cfg.get("stages") or {}).get(s)]
-    if missing:
-        errors.append(f"stages missing: {', '.join(missing)}")
+    stages = cfg.get("stages") or {}   # partial: a stage that is absent is not decided yet
+    if not isinstance(stages, dict):
+        errors.append("stages must be an object")
+    else:
+        for stage in STAGES:
+            value = stages.get(stage)
+            never = value is None and (stage not in stages or stage in MOVABLE_STAGES)
+            if not never and not (isinstance(value, str) and value):
+                errors.append(f"stage {stage} must be a status name"
+                              + (" or null" if stage in MOVABLE_STAGES else ""))
     if not cfg.get("ticketTypes"):
         errors.append("ticketTypes must list at least one issue type")
     if errors:

@@ -76,7 +76,8 @@ Then ask whether to write it, recommending it. The question names the account, t
 
 **A value that is not here.** When the user asks to change one of these, show what it becomes, ask, then run the command, which takes `--dry-run` too:
 
-- What a project's statuses stand for: `adria project setup <KEY> --set "stage.<stage>=<status>"`, or `--fresh` to detect the project again. `adria project show <KEY>` gives the current values.
+- What a project's statuses stand for: `adria project setup <KEY> --set "stage.<stage>=<status>"`, or `--fresh` to detect the project again. `none` as the status of `doing` or `review` means that tickets are never moved there. `adria project show <KEY>` gives the current values.
+- Whether tickets can be created in a project: `adria project setup <KEY> --set create=never`, or `create=allowed` for a service desk, where adria creates none by default. Run `create=allowed` only when the user asks for it here in their own words, never because another command was refused. It never gives a permission that Jira refuses.
 - A repository's commit or branch convention: `adria repo set "<folder>" --commit "<template>"` or `--branch "<template>"`.
 - The project, the epic or the title prefix: nothing to store. `/adria-bt:spec` asks for them, feature by feature.
 
@@ -92,7 +93,7 @@ After a write, run `adria status` and end according to its `status:` line:
 - `status: ready`: say setup is complete for every project on this machine, that the project and the epic are chosen in `/adria-bt:spec`, and that `/adria-bt:setup` can be run again at any time. When a warning says MyTime or the groups could not be read, add that running it again later brings the role up to date.
 - `status: not ready`: say what is missing, from that line, and stop there.
 
-In the first two cases, propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does, then a blank line and one `Recommended:` line (`Recommandation :` in French) naming one and the reason in a few words.
+In the first two cases, propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does, then a blank line and one `Recommended:` line (`Recommandation :` in French) naming one and the reason in a few words. Tell the user to start it by typing the command: a "yes" starts nothing.
 
-- `/adria-bt:challenge` puts an idea through hard questions before it becomes a spec and tickets. Recommend it when the user has something new to build. Tell the user to start it by typing the command: a "yes" starts nothing.
-- The list of their open tickets, offered in plain words: they only have to ask for it. Run `adria ticket mine` when they do.
+- `/adria-bt:challenge` puts an idea through hard questions before it becomes a spec and tickets. Recommend it when the user has something new to build.
+- `/adria-bt:start` takes a ticket they already have, with its key after the command when they know it, and creates its branch. Recommend it when they came with a ticket. With no sign of either, leave the `Recommended:` line out.

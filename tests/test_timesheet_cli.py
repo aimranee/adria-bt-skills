@@ -144,6 +144,47 @@ class Log(CliCase):
         out = self.changed_between_the_runs(lambda: self.app.default_phases.update({"DEMO-5": "Run"}))
         self.assertIn("[Run]", out)
 
+    def two_open_lines(self):
+        """A service-desk ticket: no default line, which MyTime says with `{}`, and several open ones."""
+        self.app.phases["DEMO"] = [{"idPhase": 1, "nomPhase": "Build", "closed": False},
+                                   {"idPhase": 2, "nomPhase": "Run", "closed": False},
+                                   {"idPhase": 3, "nomPhase": "Old", "closed": True}]
+        self.app.default_phases["DEMO-5"] = {}
+
+    def test_the_dry_run_shows_the_named_budget_line(self):
+        self.two_open_lines()
+        code, out = self.run_main("log", self.plan(entry(budgetLine="Run")), "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[0], "2026-11-16 DEMO-5 8h In Office [Run] | build the export")
+        self.assertIn('"label": "Run"', out)
+        self.assertEqual(self.app.writes, [])
+
+    def test_another_budget_line_than_the_one_shown_is_refused_by_the_fingerprint(self):
+        self.two_open_lines()
+        _, dry = self.run_main("log", self.plan(entry(budgetLine="Run")), "--dry-run")
+        code, out = self.run_main("log", self.plan(entry(budgetLine="Build")), "--approved", self.fingerprint(dry))
+        self.assertEqual(code, 2, out)
+        self.assertIn("REFUSED, nothing written:\n  the plan changed since the dry run", out)
+        self.assertEqual(self.app.writes, [])
+
+    def test_every_budget_line_refusal_sends_no_entry(self):
+        self.two_open_lines()
+        for default, more, said in (({}, {}, 'name one of them in "budgetLine"'),
+                                    ({}, {"budgetLine": "Gone"}, "has no open budget line named"),
+                                    ({}, {"budgetLine": "Old"}, "has no open budget line named"),
+                                    ({}, {"budgetLine": ""}, "budgetLine must be the name"),
+                                    ("Build", {"budgetLine": "Run"}, "its default budget line is 'Build'"),
+                                    ("Old", {}, "is closed"),
+                                    ({"nomPhase": "Run"}, {"budgetLine": "Run"}, "getPhaseDefaultValue")):
+            self.app.default_phases["DEMO-5"] = default
+            path = self.plan(entry(hours=4, **more), entry(TUE, "DEMO-7"))   # the other entry is a good one
+            self.app.default_phases["DEMO-7"] = "Build"
+            for flags in (["--dry-run"], ["--approved", "000000000000"]):
+                code, out = self.run_main("log", path, *flags)
+                self.assertEqual(code, 3 if said == "getPhaseDefaultValue" else 2, (default, more, out))
+                self.assertIn(said, out)
+        self.assertEqual(self.app.writes, [])
+
     def test_a_leave_ticket_stored_as_travel_since_the_dry_run_is_refused(self):
         self.run_main("leave", "holiday=DEMO-9")
         path = self.plan(entry(ticket="DEMO-9"))

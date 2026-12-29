@@ -202,6 +202,8 @@ class MyTime:
     def default_phase(self, issue_key):
         """The name of the ticket's default budget line, None when it has none."""
         body = self.call("getPhaseDefaultValue", {"issueKey": issue_key})
+        if body == {}:   # what a service-desk ticket answers
+            return None
         if body is not None and not isinstance(body, str):
             raise MyTimeError(f"getPhaseDefaultValue: unexpected answer {str(body)[:300]}")
         return body or None

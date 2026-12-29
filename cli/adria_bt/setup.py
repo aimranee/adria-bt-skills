@@ -14,7 +14,6 @@ import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -27,9 +26,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from . import config
-from .config import ConfigError, normalize_remote
+from .config import MOVABLE_STAGES, PROJECT_KEY_RE, ConfigError, normalize_remote
 from .http import ApiError
-from .jira import DONE_CATEGORY, HIDDEN_CATEGORIES, PREFIX_MAX, RECENT_TICKETS, TICKET_FIELDS, printable
+from .jira import (DONE_CATEGORY, HIDDEN_CATEGORIES, PREFIX_MAX, RECENT_TICKETS, TICKET_FIELDS, Refused,
+                   creation_refusal, printable, visible)
 from .mytime import MyTimeError
 
 TOKEN_URL = "https://id.atlassian.com/manage-profile/security/api-tokens"
@@ -208,7 +208,7 @@ def canonical_status(statuses, name):
         if s["name"].lower() == name.strip().lower():
             return s["name"]
     raise ConfigError(f"status {name!r} does not exist in the project; it has: "
-                      + ", ".join(s["name"] for s in statuses))
+                      + ", ".join(printable(s["name"]) for s in statuses))
 
 
 def infer_stages(statuses, fixed):
@@ -234,10 +234,12 @@ def infer_stages(statuses, fixed):
         blocked = [s for s in progress if re.search(r"block|\bbloqu", s, re.I)]
         if len(blocked) == 1:
             stages["blocked"] = blocked[0]
-    taken = {stages.get("doing"), stages.get("blocked")}
+    # never moved to doing: the status named like it is still not the one that means review
+    never_doing = "doing" in stages and stages["doing"] is None
+    taken = {stages.get("doing"), stages.get("blocked"), *(named if never_doing else [])}
     remaining = [s for s in progress if s not in taken]
-    # until doing is told, no status is "the one that remains": both are asked at once
-    told = "doing" in stages
+    # until doing is told, no status is "the one that remains": both are left undecided
+    told = bool(stages.get("doing")) or never_doing and bool(named)
     settle("review", remaining if told else [], progress if told else remaining or progress,
            "which status means it is in review?")
     settle("done", by_category["done"], [s["name"] for s in statuses], "which status means done?")
@@ -253,7 +255,7 @@ def check_stages(statuses, stages):
     if "done" in stages and category.get(done, "done") != "done":
         raise ConfigError(f"stage done = {stages['done']!r} must be a status in the done category")
     for stage, status in stages.items():
-        if stage != "done" and (category.get(status.lower()) == "done" or status.lower() == done):
+        if status and stage != "done" and (category.get(status.lower()) == "done" or status.lower() == done):
             raise ConfigError(f"stage {stage} = {status!r} is a status in the done category; "
                               "tickets are never moved to done")
 
@@ -329,14 +331,20 @@ def parse_sets(items):
 
 def parse_project_sets(items):
     """The --set of `project setup` -> {key: value}."""
-    known = "stage.<todo|doing|review|done|blocked> and language=fr|en"
+    known = ("stage.<todo|doing|review|done|blocked> (none for doing or review: never moved there), language=fr|en "
+             "and create=never|allowed")
     sets = {}
     for key, value in _pairs(items, known):
         if key == "language":
             if value not in ("en", "fr"):
                 raise ConfigError("--set language: expected fr or en")
+        elif key == "create":
+            if value not in ("never", "allowed"):
+                raise ConfigError("--set create: expected never or allowed")
         elif not (key.startswith("stage.") and key[6:] in STAGE_NAMES):
             raise ConfigError(f"--set {key}: unknown key; keys are {known}")
+        elif value.lower() == "none" and key[6:] not in MOVABLE_STAGES:
+            raise ConfigError(f"--set {key}={value}: only stage.doing and stage.review take none")
         sets[key] = value
     return sets
 
@@ -688,13 +696,15 @@ def store_token_from_clipboard(clipboard, email, make_jira, save=None):
 class Report:
     def __init__(self, dry_run=False, done="setup complete"):
         self.dry_run, self.done, self.set, self.kept, self.warnings = dry_run, done, [], [], []
+        self.undecided = []
 
     def put(self, how, label, value):
-        (self.kept if how == "kept" else self.set).append(f"{label} = {value}")
+        (self.kept if how == "kept" else self.set).append(f"{label} = {visible(str(value))}")
 
     def render(self):
         out = ["dry run: nothing is written"] if self.dry_run else []
-        for title, lines in (("set", self.set), ("kept", self.kept), ("warnings", self.warnings)):
+        for title, lines in (("set", self.set), ("kept", self.kept), ("not decided", self.undecided),
+                             ("warnings", self.warnings)):
             if lines:
                 out += [f"{title}:"] + [f"  {line}" for line in lines]
         return "\n".join(out + [self.done])
@@ -797,34 +807,20 @@ def run(set_args, connect, dry_run=False, settings=None):
 # A Jira project: detected at its first use, then read from its file
 # =====================================================================================================
 
-def _set_argument(key, value):
-    """`--set "key=value"` as it can be run: a status name is written by others, so nothing in it may reach a shell."""
-    item = printable(f"{key}={value}")
-    return f"--set {shlex.quote(item)}" if re.search(r'["$`\\!]', item) else f'--set "{item}"'
-
-
-def _ambiguous(key, choices, sets, fresh):
-    """What to run when a stage cannot be told: one command for each candidate, keeping what was already asked."""
-    together = ", with every stage listed in one command" if len(choices) > 1 else ""
-    lines = [f"project {key}: a stage is ambiguous, so nothing is stored. Run one of these{together}:"]
-    asked = [_set_argument(k, v) for k, v in sets.items()]
-    for choice in choices:
-        lines.append(f"  {choice.key}: {choice.what}")
-        for value in [v for v, _ in choice.candidates] or ["<status>"]:
-            command = [f"adria project setup {key}", *asked, _set_argument(choice.key, value)]
-            lines.append("    " + " ".join(command + (["--fresh"] if fresh else [])))
-    return ConfigError("\n".join(lines))
-
-
 def _detect(jira, key, old, sets, fresh, report):
     """The project's configuration: what `old` holds, `sets` over it, and what is missing detected from Jira.
-    `fresh` detects everything again; `old` is still what the report compares with. ConfigError, with nothing to
-    store, when a stage is ambiguous or would let a ticket move to done."""
+    A stage that cannot be told is left out. `fresh` detects everything again, except the stages the user said tickets
+    are never moved to; `old` is still what the report compares with. ConfigError, with nothing to store, when a stage
+    would let a ticket move to done."""
     cfg = copy.deepcopy(old)
     cfg["key"] = key
     if fresh:
+        stored = old.get("stages") or {}
+        never = {s: None for s in MOVABLE_STAGES if s in stored and stored[s] is None}
         for detected in ("language", "stages", "ticketTypes", "sprintField"):
             cfg.pop(detected, None)
+        if never:
+            cfg["stages"] = never
 
     def put(how, label, value):
         report.put(how, f"project {key}.{label}", value)
@@ -847,13 +843,15 @@ def _detect(jira, key, old, sets, fresh, report):
     forced_raw = {k[6:]: v for k, v in sets.items() if k.startswith("stage.")}
     if forced_raw or any(s not in known for s in config.STAGES):
         statuses = jira.project_statuses(key)
-        forced = {s: canonical_status(statuses, v) for s, v in forced_raw.items()}
+        forced = {s: None if v.lower() == "none" else canonical_status(statuses, v) for s, v in forced_raw.items()}
         cfg["stages"], choices = infer_stages(statuses, {**known, **forced})
         check_stages(statuses, cfg["stages"])
-        if choices:
-            raise _ambiguous(key, choices, sets, fresh)
+        for choice in choices:
+            could = " or ".join(printable(value) for value, _ in choice.candidates)
+            report.undecided.append(f"project {key}.stages.{choice.key[6:]}" + (f" (could be: {could})" if could else ""))
     for stage, status in cfg["stages"].items():
-        put("kept" if have.get(stage) == status else "set", f"stages.{stage}", status)
+        put("kept" if stage in have and have[stage] == status else "set", f"stages.{stage}",
+            "never moved there" if status is None else status)
     for stage in STAGE_NAMES:
         if stage in have and stage not in cfg["stages"]:
             put("set", f"stages.{stage}", "not set")
@@ -887,7 +885,13 @@ def _detect(jira, key, old, sets, fresh, report):
         elif old.get("language"):
             put("set", "language", "not set: the recent ticket titles give no clear signal")
 
-    order = ("key", "language", "stages", "ticketTypes", "sprintField")
+    if "create" in sets:
+        cfg["create"] = sets["create"]
+        put("kept" if old.get("create") == cfg["create"] else "set", "create", cfg["create"])
+    elif "create" in cfg:
+        put("kept", "create", cfg["create"])
+
+    order = ("key", "language", "stages", "ticketTypes", "sprintField", "create")
     cfg = {k: cfg[k] for k in order if k in cfg} | {k: v for k, v in cfg.items() if k not in order}
     return config.validate_project(cfg, f"project {key}")
 
@@ -932,10 +936,24 @@ def setup_project(connect, key, set_args, fresh=False, dry_run=False):
     return report
 
 
+def create_mark(key):
+    """The "create" the user stored for a project, None without one. The file is not validated: the mark counts
+    whatever else it lacks."""
+    return config.read_json(config.project_path(key)).get("create") if PROJECT_KEY_RE.fullmatch(key) else None
+
+
+def creatable(jira):
+    """The keys of the projects where a ticket can be created, from one search and the marks on this machine."""
+    return {key for key, kind in jira.creatable_projects().items()
+            if not creation_refusal(key, create_mark(key), True, kind)}
+
+
 def project_list(jira):
-    """[{key, name, mine}] of the reachable projects, those holding the user's recent tickets first."""
+    """[{key, name, mine, create}] of the reachable projects, those holding the user's recent tickets first."""
     mine = Counter(t["fields"]["project"]["key"] for t in jira.my_tickets(["project"]))
-    return sorted(({**p, "mine": mine[p["key"]]} for p in jira.projects()), key=lambda p: (-p["mine"], p["key"]))
+    projects, allowed = jira.projects(), creatable(jira)
+    return sorted(({**p, "mine": mine[p["key"]], "create": p["key"] in allowed} for p in projects),
+                  key=lambda p: (-p["mine"], p["key"]))
 
 
 # =====================================================================================================
@@ -958,11 +976,15 @@ def _no_project(key):
 
 def epic_list(jira, repos, project=None):
     """[{key, summary, project, mine, here, prefixes: [{text, tickets}]}], best first: the epics of the user's recent
-    tickets and of those the folder's history names, without the finished ones. With `project`, only that project's,
-    then its other open epics. Reads only."""
+    tickets and of those the folder's history names, without the finished ones and those of projects where no ticket
+    can be created. With `project`, only that project's, then its other open epics; Refused when nothing can be
+    created there. Reads only."""
     reachable = jira.project_keys()
     if project and project not in reachable:
         raise _no_project(project)
+    if project and (reason := jira.no_creation_reason(project, create_mark(project))):
+        raise Refused(reason)
+    allowed = {project} if project else creatable(jira)
     mine = [normalize_ticket(t) for t in jira.my_tickets(TICKET_FIELDS, project)]
     here = [normalize_ticket(t) for t in jira.tickets(history_keys(repos, {project} if project else reachable))]
     under = {t.key: t for t in mine + here if t.epic}
@@ -977,7 +999,7 @@ def epic_list(jira, repos, project=None):
         f = epic["fields"]
         if (f["status"].get("statusCategory") or {}).get("key") == DONE_CATEGORY:
             continue
-        if project and f["project"]["key"] != project:
+        if f["project"]["key"] not in allowed:
             continue
         prefixes = rank(p for t in under.values() if t.epic == epic["key"] and (p := title_prefix(t.summary)))
         rows.append(row(epic["key"], f["summary"], f["project"]["key"], prefixes))

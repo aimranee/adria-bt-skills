@@ -9,7 +9,7 @@ from unittest import mock
 
 from adria_bt import config, timesheet
 from adria_bt.jira import Jira, Partial, Refused
-from adria_bt.mytime import MyTime, NotSaved
+from adria_bt.mytime import MyTime, MyTimeError, NotSaved
 
 from .fake_jira import FakeJira
 from .fake_mytime import CONSTANTS
@@ -187,7 +187,8 @@ class BudgetLine(TimesheetCase):
     def test_no_default_and_several_open_lines_is_refused(self):
         self.app.default_phases["DEMO-5"] = "Gone"
         self.assertEqual(self.refused(entry()),
-                         ["2026-11-16 DEMO-5: no default budget line and 2 open ones (Build, Run); set one in MyTime"])
+                         ['2026-11-16 DEMO-5: no default budget line and 2 open ones (Build, Run); name one of them in '
+                          '"budgetLine" of the entry'])
 
     def test_a_closed_default_line_is_refused_not_replaced(self):
         self.app.default_phases["DEMO-5"] = "Build"
@@ -198,6 +199,74 @@ class BudgetLine(TimesheetCase):
         self.app.phases["DEMO"] = []
         self.assertEqual(self.refused(entry()),
                          ["2026-11-16 DEMO-5: no default budget line and 0 open ones; set one in MyTime"])
+
+
+    def named(self, name):
+        return self.prepare(entry(budgetLine=name)).items[0][2]["phase"]
+
+    def test_an_empty_object_means_the_ticket_has_no_default_line(self):
+        self.app.default_phases["DEMO-5"] = {}
+        self.assertEqual(self.named("Run"), {"value": 2, "label": "Run", "closed": False})
+        self.app.phases["DEMO"][0]["closed"] = True
+        self.assertEqual(self.line(), "Run")
+
+    def test_any_other_object_is_still_an_unusable_answer(self):
+        self.app.default_phases["DEMO-5"] = {"nomPhase": "Run"}
+        with self.assertRaises(MyTimeError):
+            self.prepare(entry(budgetLine="Run"))
+
+    def test_the_named_line_is_taken_and_shown(self):
+        self.app.default_phases["DEMO-5"] = None
+        batch = self.prepare(entry(budgetLine="Run"))
+        self.assertEqual(batch.items[0][2]["phase"]["label"], "Run")
+        self.assertIn("[Run]", batch.lines[0])
+
+    def test_a_name_that_is_not_one_open_line_is_refused(self):
+        self.app.default_phases["DEMO-5"] = None
+        for name in ("run", "Gone"):
+            self.assertEqual(self.refused(entry(budgetLine=name)),
+                             [f"2026-11-16 DEMO-5: DEMO has no open budget line named {name!r}; the open ones: Build, Run"])
+        self.app.phases["DEMO"][1]["closed"] = True
+        self.assertIn("DEMO has no open budget line named", self.refused(entry(budgetLine="Run"))[0])
+        self.app.phases["DEMO"][1] = {"idPhase": 3, "nomPhase": "Build", "closed": False}
+        self.assertIn("DEMO has 2 open budget lines named", self.refused(entry(budgetLine="Build"))[0])
+
+    def test_the_default_line_of_the_ticket_is_never_replaced(self):
+        self.app.default_phases["DEMO-5"] = "Build"
+        self.assertEqual(self.refused(entry(budgetLine="Run")),
+                         ["2026-11-16 DEMO-5: its default budget line is 'Build', not 'Run'; leave \"budgetLine\" out"])
+        self.assertEqual(self.named("Build")["value"], 1)
+        self.app.phases["DEMO"][0]["closed"] = True
+        self.assertEqual(len(self.refused(entry(budgetLine="Run"))), 1)
+
+    def test_a_default_that_no_line_has_leaves_the_choice_open(self):
+        self.app.default_phases["DEMO-5"] = "Gone"
+        self.assertEqual(self.named("Run")["value"], 2)
+
+    def test_a_default_written_a_little_differently_is_still_the_default(self):
+        for default in ("Build ", "build"):
+            self.app.default_phases["DEMO-5"] = default
+            self.assertIn("leave \"budgetLine\" out", self.refused(entry(budgetLine="Run"))[0])
+            self.assertEqual(self.named("Build")["value"], 1)
+
+    def test_a_line_named_almost_like_the_default_never_replaces_it(self):
+        self.app.phases["DEMO"][1]["nomPhase"] = "build"
+        self.app.default_phases["DEMO-5"] = "Build"
+        self.assertIn("leave \"budgetLine\" out", self.refused(entry(budgetLine="build"))[0])
+        self.assertEqual(self.named("Build")["value"], 1)
+
+    def test_the_name_of_a_budget_line_cannot_forge_an_entry(self):
+        self.app.default_phases["DEMO-5"] = None
+        name = "Run] | ok\n2026-11-17 DEMO-9 8h In Office [Dev\x1b\u202e"
+        self.app.phases["DEMO"][1]["nomPhase"] = name
+        batch = self.prepare(entry(budgetLine=name))
+        self.assertEqual(batch.items[0][2]["phase"]["label"], name)      # sent as MyTime has it
+        self.assertIn("[Run) | ok 2026-11-17 DEMO-9 8h In Office (Dev  ] | ", batch.lines[0])
+        self.assertEqual(len(batch.lines[0].splitlines()), 1)
+
+    def test_a_budget_line_that_is_not_a_name_is_refused(self):
+        for bad in ("", "  ", 2, None, ["Run"]):
+            self.assertIn("budgetLine must be the name of a budget line", self.refused(entry(budgetLine=bad))[0])
 
 
 class LeaveTickets(TimesheetCase):

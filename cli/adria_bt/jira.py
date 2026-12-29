@@ -8,11 +8,10 @@ import unicodedata
 from urllib.parse import quote
 
 from . import adf
-from .config import PROJECT_KEY_RE
+from .config import MOVABLE_STAGES, PROJECT_KEY_RE, ConfigError
 from .http import ApiError, UnusableAnswer
 
 KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")  # always used with fullmatch: `$` would let a trailing newline through
-MOVABLE_STAGES = ("doing", "review")
 # The only requests the write path will send. There is no update and no delete.
 ALLOWED_WRITES = (re.compile(r"/rest/api/3/issue"),
                   re.compile(r"/rest/api/3/issueLink"),
@@ -27,6 +26,12 @@ PREFIX_MAX = 40   # a title prefix: what stands before the colon of a ticket's t
 SPRINT_FIELD_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
 # control, format, line and paragraph separator: what can break, erase or reorder a printed line
 HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
+# shown as nothing or as a blank though their category does not say so: variation selectors, fillers
+UNSEEN_RE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+# what a status name may hold to be put in a command: inside double quotes, none of it means anything to Bash or to
+# PowerShell, which also ends a string at a curly double quote
+COMMAND_SAFE_RE = re.compile(r"[\w\u0300-\u034e\u0350-\u036f .,:;?/()\[\]&+#°'’–—-]+")
+CREATABLE_KINDS = ("software", "business")   # the projectTypeKeys where a team creates its own tickets
 KEYS_PER_SEARCH = 50
 TICKET_FIELDS = ["summary", "project", "issuetype", "parent"]
 
@@ -58,10 +63,23 @@ def describe(error):
     return f"{type(error).__name__}: {error}"
 
 
+def visible(text):
+    """One line of text others wrote, without what can break, erase or reorder it: each hidden character becomes a
+    space, and one that shows nothing goes. For what is shown only, never for what is sent."""
+    return "".join(" " if unicodedata.category(c) in HIDDEN_CATEGORIES else c for c in UNSEEN_RE.sub("", text or ""))
+
+
 def printable(text):
-    """A title from Jira, made safe to print on one line: each hidden character becomes a space, and runs of spaces
-    collapse. For what is shown only, never for what is sent."""
-    return re.sub(" {2,}", " ", "".join(" " if unicodedata.category(c) in HIDDEN_CATEGORIES else c for c in text or ""))
+    """A title from Jira, made safe to print on one line: `visible`, and runs of spaces collapse."""
+    return re.sub(" {2,}", " ", visible(text))
+
+
+def stage_command(project, stage, status):
+    """The line that offers a status for a stage: the command that stores it, or none when its name, which others
+    write, holds what a shell could run."""
+    if not COMMAND_SAFE_RE.fullmatch(status):
+        return f"no command for the status {printable(status)}: a shell could run what its name holds"
+    return f'adria project setup {project} --set "stage.{stage}={status}"'
 
 
 def project_of(key):
@@ -76,21 +94,51 @@ def block_links(fields):
             yield "inwardIssue" in link, link.get("inwardIssue") or link.get("outwardIssue")
 
 
+def blocker_status(other, projects):
+    """(status name, whether it is finished) of the issue a link names: short of the done stage of its project when one
+    is stored, else outside the done category. (name, None) when the link does not say enough."""
+    status = (other.get("fields") or {}).get("status") or {}
+    name, category = status.get("name"), (status.get("statusCategory") or {}).get("key")
+    done = ((projects.get(project_of(other["key"])) or {}).get("stages") or {}).get("done")
+    if done:
+        return name, name.lower() == done.lower() if name else None
+    return name, category == DONE_CATEGORY if category else None
+
+
 def open_blockers(fields, projects):
-    """Keys of the blockers not finished yet, from the status each link carries: short of the done stage of the
-    blocker's project when it is configured, else outside the done category. A link with no status says nothing."""
-    found = []
-    for blocking, other in block_links(fields):
-        status = (other.get("fields") or {}).get("status") or {}
-        name, category = status.get("name"), (status.get("statusCategory") or {}).get("key")
-        cfg = projects.get(project_of(other["key"]))
-        if cfg:
-            still_open = bool(name) and name.lower() != cfg["stages"]["done"].lower()
-        else:
-            still_open = bool(category) and category != DONE_CATEGORY
-        if blocking and still_open:
-            found.append(other["key"])
-    return found
+    """Keys of the blockers not finished yet, from the status each link carries. A link with no status says nothing."""
+    return [other["key"] for blocking, other in block_links(fields)
+            if blocking and blocker_status(other, projects)[1] is False]
+
+
+def creation_refusal(key, mark, permitted, kind):
+    """Why no ticket can be created in a project, None when one can. `mark` is the "create" of the project's file,
+    `permitted` whether Jira gives this account CREATE_ISSUES there, `kind` its projectTypeKey. `allowed` lifts the
+    default for a service desk, never a missing permission; any other mark than it refuses. No reason holds the command
+    that lifts it: an agent reads them, and the choice is the user's."""
+    lift = "only the user can lift this, in /adria-bt:setup"
+    if mark not in (None, "allowed"):
+        return f"project {key} is marked on this machine as one where no ticket is created; {lift}"
+    if not permitted:
+        return f"Jira gives this account no permission to create tickets in {key}"
+    if mark == "allowed":
+        return None
+    if not (isinstance(kind, str) and kind):
+        return f"cannot tell what kind of project {key} is, so no ticket is created there; {lift}"
+    if kind not in CREATABLE_KINDS:
+        what = "a service desk" if kind == "service_desk" else f"of the kind {printable(kind)}"
+        return f"project {key} is {what}, where no ticket is created; {lift}"
+
+
+def stage_of(status, category, cfg):
+    """The stage a status stands for: the one the project's stored stages name, else `todo` or `under way` from its
+    category, None when that says neither."""
+    stages = (cfg or {}).get("stages") or {}
+    for stage in ("todo", "doing", "review", "blocked"):
+        named = stages.get(stage)
+        if isinstance(named, str) and named.lower() == status.lower():
+            return stage
+    return {"new": "todo", "indeterminate": "under way"}.get(category)
 
 
 def _prefix_problem(prefix):
@@ -184,6 +232,18 @@ class Jira:
     def issue(self, key, fields="summary,status,issuetype,assignee,parent,project,description,issuelinks"):
         return self.client.request("GET", f"/rest/api/3/issue/{key}?fields={fields}")
 
+    def comments(self, key, latest=None):
+        """-> (how many the ticket has, its latest ones or with `latest` None all of them), newest first."""
+        found = []
+        while True:
+            size = 100 if latest is None else min(100, latest - len(found))
+            page = self.client.request("GET", f"/rest/api/3/issue/{key}/comment?orderBy=-created"
+                                              f"&startAt={len(found)}&maxResults={size}")
+            values, total = page["comments"], page["total"]
+            found += values
+            if not values or len(found) >= total or (latest is not None and len(found) >= latest):
+                return total, found[:latest]
+
     def search(self, jql, fields, limit=50):
         res = self.client.request("POST", "/rest/api/3/search/jql",
                                   {"jql": jql, "maxResults": limit, "fields": fields})
@@ -207,14 +267,52 @@ class Jira:
 
     def projects(self):
         """[{key, name}] of every project the account can see, by key."""
-        found, start = {}, 0
+        found = {v["key"]: printable(v.get("name")).strip() or v["key"] for v in self._project_values()}
+        return [{"key": k, "name": found[k]} for k in sorted(found)]
+
+    def _project_values(self, query=""):
+        start = 0
         while True:
-            page = self.client.request("GET", f"/rest/api/3/project/search?startAt={start}&maxResults=50")
+            page = self.client.request("GET", f"/rest/api/3/project/search?startAt={start}&maxResults=50{query}")
             values = page.get("values", [])
-            found.update({v["key"]: printable(v.get("name")).strip() or v["key"] for v in values})
+            yield from values
             if page.get("isLast", True) or not values:
-                return [{"key": k, "name": found[k]} for k in sorted(found)]
+                return
             start += len(values)
+
+    def creatable_projects(self):
+        """{key: projectTypeKey} of the projects where Jira lets this account create tickets, in one search."""
+        return {v["key"]: v.get("projectTypeKey") for v in self._project_values("&action=create")}
+
+    def no_creation_reason(self, key, mark=None):
+        """Why no ticket can be created in the project, None when one can. A permission that cannot be read, or an
+        answer of another shape, is a reason: nothing is created on a guess."""
+        if mark not in (None, "allowed"):
+            return creation_refusal(key, mark, False, None)   # nothing to ask Jira
+        unknown = f"cannot tell whether you may create tickets in {key}"
+        try:
+            answer = self.client.request("GET", f"/rest/api/3/mypermissions?projectKey={key}&permissions=CREATE_ISSUES")
+            permitted = answer["permissions"]["CREATE_ISSUES"]["havePermission"]
+        except UnusableAnswer:
+            return f"{unknown}: Jira's answer could not be read"
+        except ApiError as e:
+            if e.status == 401:
+                raise
+            return f"{unknown}: " + (f"HTTP {e.status}" if e.status else "no answer from Jira")
+        except (KeyError, TypeError):
+            permitted = None
+        if not isinstance(permitted, bool):
+            return f"{unknown}: Jira's answer has an unexpected shape"
+        kind = None
+        if permitted and mark is None:
+            try:
+                kind = self.client.request("GET", f"/rest/api/3/project/{key}").get("projectTypeKey")
+            except ApiError as e:
+                if e.status == 401:
+                    raise
+            except AttributeError:
+                pass
+        return creation_refusal(key, mark, permitted, kind)
 
     def project_keys(self):
         return {p["key"] for p in self.projects()}
@@ -307,7 +405,7 @@ class Jira:
             return None
         active = self._active_sprints(cfg)
         if len(active) != 1:
-            names = ", ".join(f"{n} ({i})" for i, n in active.items()) or "none"
+            names = ", ".join(f"{printable(n)} ({i})" for i, n in active.items()) or "none"
             raise Refused(f'{cfg["key"]}: expected one active sprint, found {names}; '
                           'set "sprint" in the plan to a sprint id or "none"')
         return next(iter(active.items()))
@@ -346,6 +444,8 @@ class Jira:
         if len(set(refs)) != len(refs) or not all(refs):
             errors.append("every ticket needs a unique ref")
         levels = self.visible_type_levels(cfg["key"])
+        if reason := self.no_creation_reason(cfg["key"], cfg.get("create")):
+            raise Refused(reason)
         for t in tickets:
             where, kind, summary = f'ticket {t.get("ref")}', t.get("type"), (t.get("summary") or "").strip()
             if kind not in cfg["ticketTypes"]:
@@ -499,11 +599,34 @@ class Jira:
             raise Refused(f"only {' and '.join(MOVABLE_STAGES)} are allowed; "
                           f"{stage!r} stays with the user or the team lead")
 
+    def _ask_stage(self, project, key, stage, stages, status):
+        """The move needs a stage nobody has decided: ConfigError with one command for each status this ticket can
+        go to, outside the done category, and one for "never". Refused when there is none. The status it is in now is
+        offered too when it can be the stage: Jira leaves it out of the transitions. Those of other stages are not, and
+        those under way come first. Reads only."""
+        transitions = self.client.request("GET", f"/rest/api/3/issue/{key}/transitions")["transitions"]
+        used, names = {s.lower() for s in stages.values() if s}, {}
+        for to in [t["to"] for t in transitions]:
+            category = (to.get("statusCategory") or {}).get("key")
+            if category and category != DONE_CATEGORY and to["name"].lower() not in used:
+                names[to["name"]] = category
+        now = status["name"]
+        if transitions and (status.get("statusCategory") or {}).get("key") == "indeterminate" and now.lower() not in used:
+            names = {now: "indeterminate", **names}
+        if not names:
+            raise Refused(f"Jira offers you no status change on {key} that could be {stage}")
+        offered = sorted(names, key=lambda name: names[name] != "indeterminate")
+        lines = [f"project {project} has no status chosen for {stage}, and nothing was moved. Ask which one it is, "
+                 "then run:"]
+        lines += [f"  {stage_command(project, stage, name)}" for name in [*offered, "none"]]
+        raise ConfigError("\n".join(lines))
+
     def move(self, cfg, key, stage):
         """Move one of the user's own tickets to the doing or review stage. -> the new status name, or None when it is
-        already there: it says so and sends nothing."""
+        already there: it says so and sends nothing. A stage that is not decided is asked about, once the ticket is
+        known to be one that could be moved."""
         self.check_movable(stage)
-        target = cfg["stages"][stage]
+        stages = cfg.get("stages") or {}
         f = self.issue(key, "status,issuetype,assignee,project")["fields"]
         errors = []
         if f["project"]["key"] != cfg["key"]:
@@ -518,8 +641,14 @@ class Jira:
             errors.append(f"{key} is not assigned to you")
         if errors:
             raise Refused(errors)
+        if stage in stages and stages[stage] is None:
+            raise Refused(f'tickets of {cfg["key"]} are never moved to {stage}, as you chose; change it with: '
+                          f'adria project setup {cfg["key"]} --set "stage.{stage}=<status>"')
+        target = stages.get(stage)
+        if not target:
+            self._ask_stage(cfg["key"], key, stage, stages, f["status"])
         if f["status"]["name"].lower() == target.lower():
-            self.out(f"{key} is already in {target}")
+            self.out(f"{key} is already in {printable(target)}")
             return None
         transitions = self.client.request("GET", f"/rest/api/3/issue/{key}/transitions")["transitions"]
         match = next((t for t in transitions if t["to"]["name"].lower() == target.lower()), None)
@@ -533,7 +662,7 @@ class Jira:
             raise Refused(f"{key}: {target!r} is in the done category; nothing is moved to done")
         written = []
         try:
-            self._send(written, f"transition to {target} for {key}", f"/rest/api/3/issue/{key}/transitions",
+            self._send(written, f"transition to {printable(target)} for {key}", f"/rest/api/3/issue/{key}/transitions",
                        {"transition": {"id": match["id"]}})
         except (Exception, KeyboardInterrupt) as e:
             if written:
@@ -541,7 +670,7 @@ class Jira:
             raise
         if self.dry_run:
             return target
-        written.append(f"transition to {target} sent for {key}")
+        written.append(f"transition to {printable(target)} sent for {key}")
         try:
             now = self.issue(key, "status")["fields"]["status"]["name"]
             if now.lower() != target.lower():

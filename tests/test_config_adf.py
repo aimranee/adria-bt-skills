@@ -74,11 +74,19 @@ class UserFiles(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.project("COPY")
         (folder / "COPY.json").unlink()
-        broken = dict(PROJECT, stages={"todo": "To Do"}, ticketTypes=[])
+        for stages in ({}, {"todo": "To Do"}, {**PROJECT["stages"], "doing": None, "review": None}):
+            (folder / "PART.json").write_text(json.dumps(dict(PROJECT, key="PART", stages=stages)), encoding="utf-8")
+            self.assertEqual(config.project("PART")["stages"], stages)
+        for stages in ({"todo": None}, {"done": None}, {"doing": ""}, {"review": 5}, ["To Do"]):
+            (folder / "PART.json").write_text(json.dumps(dict(PROJECT, key="PART", stages=stages)), encoding="utf-8")
+            with self.assertRaises(config.ConfigError, msg=stages):
+                config.project("PART")
+        (folder / "PART.json").unlink()
+        broken = dict(PROJECT, stages={"todo": None}, ticketTypes=[])
         (folder / "BAD.json").write_text(json.dumps(broken), encoding="utf-8")
         with self.assertRaises(config.ConfigError) as ctx:
             config.projects()
-        self.assertIn("stages missing: doing, review, done", str(ctx.exception))
+        self.assertIn('stage todo must be a status name', str(ctx.exception))
         self.assertIn("ticketTypes", str(ctx.exception))
 
 

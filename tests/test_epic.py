@@ -2,6 +2,8 @@
 import json
 import unittest
 
+from adria_bt import config
+
 from .fake_git import FakeGit, backend
 from .test_commands_setup import CommandCase
 
@@ -98,6 +100,34 @@ class EpicList(EpicCase):
         code, out = self.run_main("epic", "list")
         self.assertEqual((code, out), (0, "no epic found in your recent tickets or this folder's history; "
                                           "list a project's open epics with: adria epic list --project KEY\n"))
+
+
+class NothingCreatedThere(EpicCase):
+    """An epic is offered to create tickets under, so none is offered where none can be created."""
+
+    def setUp(self):
+        super().setUp()
+        self.epic("OTHER-1", "Elsewhere")
+        self.under("OTHER-1", "OTHER-20")
+
+    def keys(self, *argv):
+        return sorted(e["key"] for e in self.listed(*argv))
+
+    def test_without_a_project_its_epics_are_left_out(self):
+        self.assertEqual(self.keys(), ["DEMO-1", "OTHER-1"])
+        for attribute, value in (("cannot_create", {"OTHER"}), ("project_types", {"OTHER": "service_desk"})):
+            setattr(self.fake, attribute, value)
+            self.assertEqual(self.keys(), ["DEMO-1"], attribute)
+            setattr(self.fake, attribute, type(value)())
+        config.write_json(self.home / "projects" / "OTHER.json", {"key": "OTHER", "create": "never"})
+        self.assertEqual(self.keys(), ["DEMO-1"])
+
+    def test_with_that_project_it_is_refused_with_the_reason(self):
+        self.fake.project_types = {"OTHER": "service_desk"}
+        code, out = self.run_main("epic", "list", "--project", "OTHER")
+        self.assertEqual(code, 2, out)
+        self.assertTrue(out.startswith("REFUSED, nothing written:\n  project OTHER is a service desk"), out)
+        self.assertEqual(self.fake.writes, [])
 
 
 class OneProject(EpicCase):

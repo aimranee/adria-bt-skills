@@ -39,7 +39,8 @@ Finding _facts_ is your job. When a frontier question needs a fact from the envi
 
 The session is done when the frontier is empty: every branch of the design tree visited, nothing left silently assumed. Ask the user to confirm you have reached a shared understanding, and act on nothing before they do. When files were written along the way, list them per repository and say they are not committed: they go in on the branch of the ticket this work becomes. Then propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does, then a blank line and one `Recommended:` line (`Recommandation :` in French) naming one and the reason in a few words.
 
-- `/adria-bt:spec` writes the outcome up as a spec. Recommend it when the work needs several tickets.
-- `/adria-bt:tickets` splits it straight into Jira tickets. Recommend it when the work is small.
+- `/adria-bt:spec` writes the outcome up as a spec. Recommend it when the work needs several tickets or several sessions.
+- `/adria-bt:tickets` splits it straight into tickets. Recommend it when the work is small.
+- `/adria-bt:start <KEY>`, in place of `/adria-bt:tickets`, when the work is one Jira ticket that already exists and fits one session. Recommend it then.
 
 Tell the user to start it by typing the command: a "yes" starts nothing. Leave the spec and the tickets to those skills: write neither here.

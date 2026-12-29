@@ -23,7 +23,9 @@ PLAN_CHANGED = ("the plan file changed since the dry run: run the dry run again,
                 "then pass the fingerprint it prints as --approved <fingerprint>")
 
 
-class TicketCreateCommand(unittest.TestCase):
+class CreateCase(unittest.TestCase):
+    """`main()` on a configured DEMO project, with a plan written to a file."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -62,6 +64,7 @@ class TicketCreateCommand(unittest.TestCase):
         self.assertEqual(len(lines), 1, out)
         return lines[0].removeprefix("plan: ")
 
+class TicketCreateCommand(CreateCase):
     def test_a_dry_run_prints_the_sprint_by_name_first_and_writes_nothing(self):
         code, out = self.run_create(plan(ticket("ui", ["api"]), ticket("api")), "--dry-run")
         self.assertEqual(code, 0)
@@ -490,6 +493,102 @@ class TicketCreateCommand(unittest.TestCase):
         self.assertNotIn("stored token", out.getvalue())
         self.assertIn("refused", out.getvalue())
         self.assertFalse((config.home() / "credentials.json").exists())
+
+
+class NoCreation(CreateCase):
+    """Where no ticket can be created: refused, dry run and real run alike, with nothing sent."""
+
+    def mark(self, value):
+        config.write_json(config.home() / "projects" / "DEMO.json", {**copy.deepcopy(PROJECT), "create": value})
+
+    def refused(self, said):
+        path = self.write_plan(plan(ticket("a"), ticket("b", ["a"])))
+        approved = commands.plan_fingerprint(path.read_bytes())[:8] + "-00000000-00000000"
+        for flags in (["--dry-run"], ["--approved", approved]):
+            code, out = self.run_main("ticket", "create", str(path), *flags)
+            self.assertEqual(code, 2, out)
+            self.assertEqual(out.splitlines()[0], "REFUSED, nothing written:", out)
+            self.assertEqual(len(out.splitlines()), 2, out)
+            self.assertIn(said, out)
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(self.fake.next_id, 100)
+
+    def allowed(self):
+        code, out = self.create(plan(ticket("a")))
+        self.assertEqual(code, 0, out)
+
+    def test_a_project_marked_on_this_machine(self):
+        for value in ("never", "Never", "no", False):
+            self.mark(value)
+            self.refused("project DEMO is marked on this machine as one where no ticket is created")
+
+    def test_no_create_permission_which_no_mark_lifts(self):
+        self.fake.cannot_create = {"DEMO"}
+        for value in (None, "allowed"):
+            self.mark(value)
+            self.refused("Jira gives this account no permission to create tickets in DEMO")
+
+    def test_a_service_desk_until_it_is_marked_allowed(self):
+        self.fake.project_types = {"DEMO": "service_desk"}
+        self.refused("project DEMO is a service desk, where no ticket is created; only the user can lift this, "
+                     "in /adria-bt:setup")
+        self.mark("allowed")
+        self.allowed()
+
+    def test_a_kind_of_project_nobody_vouched_for_is_refused_like_a_service_desk(self):
+        for kind in ("customer_service", "Service_Desk", "product_discovery", "new\nkind"):
+            self.fake.project_types = {"DEMO": kind}
+            self.mark(None)
+            self.refused("where no ticket is created")
+        for kind in ("software", "business"):
+            self.fake.project_types = {"DEMO": kind}
+            self.allowed()
+
+    def test_no_refusal_carries_the_command_that_lifts_it(self):
+        for mark, kind in (("never", "software"), (None, "service_desk"), (None, "")):
+            self.mark(mark)
+            self.fake.project_types = {"DEMO": kind}
+            out = self.run_main("ticket", "create", str(self.write_plan(plan(ticket("a")))), "--dry-run")[1]
+            self.assertNotIn("create=allowed", out)
+            self.assertIn("only the user can lift this", out)
+
+    def test_a_permission_answer_that_cannot_be_read_refuses(self):
+        answers = [(200, b"{}"), (200, b"[]"), (200, b"not json"), (200, b'{"permissions": {}}'),
+                   (200, b'{"permissions": {"CREATE_ISSUES": {}}}'), (200, b'{"permissions": []}'),
+                   (200, b'{"permissions": {"CREATE_ISSUES": {"havePermission": "true"}}}'),
+                   (200, b'{"permissions": {"CREATE_ISSUES": {"havePermission": 1}}}'),
+                   (400, b"no"), (403, b"no"), (404, b"no"), (500, b"boom"), (302, b"")]
+        for answer in [*answers, OSError("timed out")]:
+            self.fake.intercept = nth_of_every("/mypermissions", answer)
+            for value in (None, "allowed"):
+                self.mark(value)
+                self.refused("cannot tell whether you may create tickets in DEMO")
+
+    def test_a_project_type_that_cannot_be_told_refuses_until_marked_allowed(self):
+        for kind in (None, "", 3):
+            self.fake.project_types = {"DEMO": kind}
+            self.mark(None)
+            self.refused("cannot tell what kind of project DEMO is")
+        self.mark("allowed")
+        self.allowed()
+
+    def test_a_permission_taken_away_after_the_dry_run_refuses_the_create(self):
+        path = self.write_plan(plan(ticket("a")))
+        shown = self.fingerprint(self.run_main("ticket", "create", str(path), "--dry-run")[1])
+        self.fake.cannot_create = {"DEMO"}
+        code, out = self.run_main("ticket", "create", str(path), "--approved", shown)
+        self.assertEqual((code, self.fake.writes), (2, []), out)
+
+
+def nth_of_every(path_part, answer):
+    """An intercept answering every request to such a path with `answer`, a (status, bytes) or an exception."""
+    def intercept(method, path, body):
+        if path_part not in path:
+            return None
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+    return intercept
 
 
 if __name__ == "__main__":

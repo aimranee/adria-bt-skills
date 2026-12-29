@@ -10,8 +10,6 @@ Bring every weekday to exactly 8 hours in MyTime, then submit the week if the us
 
 Run `adria <args>` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead. Unless a step says otherwise, an exit other than 0 means: show the output and stop.
 
-When an `error:` lists `adria project setup <KEY> --set "stage.<stage>=<status>"` commands, the project's statuses do not say which one is that stage. Ask the user which status it is, saying in plain words what the stage means, with the listed statuses as the options, and that the answer is kept for this project. Run the command of the one they pick, in a single call with one `--set` per stage when several are listed, then run again what failed.
-
 MyTime is slow: a week view can take over a minute. Give `mytime week`, `log` and `submit` a five-minute timeout, ten for the calls with `--approved`, and tell the user each time that you are reading or writing MyTime. When `mytime week` or a `--dry-run` fails on a timeout, tell the user and run it again once: neither writes anything, and MyTime is often slow only on the first call. Stop if it fails again. A call with `--approved` is never run again this way.
 
 ## Asking the user
@@ -50,7 +48,7 @@ Look before asking. A day the user has already explained, such as "I was on leav
 
 1. **Commits.** In each repository (the product folder itself or its immediate sub-folders), take the email from `git -C "<folder>" config user.email`, then run `git -C "<folder>" log --all --author="<email>" --since="<first gap> 00:00" --until="<last gap> 23:59" --date=short --format="%ad %S %s"`. The ticket key is in the subject or in the branch (`%S`). No commit at all: try the user's name, in case they commit under another address.
 2. **Entries already logged** on the days around the gap, in the output of step 2.
-3. **Tickets in progress**: `adria ticket mine`, which covers all the user's projects, as a timesheet does. Run `adria project show <KEY> --json` for each project it shows, and keep the tickets whose status is `stages.doing` or `stages.review` of their own project. When a project's stages cannot be read, show its tickets with their status and go on.
+3. **Tickets in progress**: `adria ticket mine --json`, which covers all the user's projects, as a timesheet does. Keep those whose `stage` is `doing`, `review` or `under way`.
 
 Run `adria ticket get <KEY>` on each ticket you plan to use, except a stored leave ticket. MyTime entries are refused on a ticket whose assignee is not the user. For a sub-task, use its parent Story when that one is the user's.
 
@@ -93,7 +91,7 @@ Write the plan as UTF-8 JSON to `adria-mytime-<first date>.json` in a temporary 
 Run `adria mytime log "<plan>" --dry-run`.
 
 - **Exit 0**: keep the fingerprint from the `plan:` line. Show the entry lines as they are, then the `logged + planned = total` line of each day: the entry lines carry the budget line and the final type, which the table did not have and which are sent to MyTime. Only the `DRY-RUN` lines stay out. Ask whether to write them, recommending it. The question gives the number of entries and the total hours, and says that an entry cannot be edited or deleted from here.
-- **Exit 2**: nothing was written. Show the reasons, agree the change with the user, and run the dry run again. For `not assigned to you`, they pick another ticket or assign it to themselves in Jira. For a budget line reason, they set one in MyTime or pick another ticket. For `already submitted`, take that week out of the plan, as in step 2. For `could not check whether the week`, run the dry run again once, and stop if it says so again.
+- **Exit 2**: nothing was written. Show the reasons, agree the change with the user, and run the dry run again. For `not assigned to you`, they pick another ticket or assign it to themselves in Jira. When a ticket has no default budget line and the reason names several open ones, ask which one, recommending one only for a reason you can state, and add `"budgetLine": "<its exact name>"` to every entry of that project refused for it. For any other budget line reason, they set one in MyTime or pick another ticket. For `already submitted`, take that week out of the plan, as in step 2. For `could not check whether the week`, run the dry run again once, and stop if it says so again.
 
 Only once approved, run `adria mytime log "<plan>" --approved <fingerprint>` and report the `written` lines and the `read back:` totals.
 
@@ -115,6 +113,6 @@ Say what was logged, which days are still short and why, and, in one line per we
 
 - `/adria-bt:mytime` fills the days still short, building the proposal again. Offer and recommend it while a gap remains that can be filled from here, leaving aside today when it is not over.
 - Submitting the week, offered in plain words: they only have to ask for it. Offer it only for a week that is full and not submitted, and recommend it when no such gap remains.
-- When neither of the others applies, the timesheet is in order and the next step is the work itself. With a ticket in the `doing` stage of its project, offer `/adria-bt:implement <KEY>`, which goes on with it, with that real key written in. Offer `/adria-bt:start`, which picks the next ticket and creates its branch, only when none is in progress. If step 3 did not run, its commands for the tickets in progress tell you which.
+- When neither of the others applies, the timesheet is in order and the next step is the work itself. With a ticket in `doing` or `under way`, offer `/adria-bt:implement <KEY>`, which goes on with it, with that real key written in. Offer `/adria-bt:start`, which picks the next ticket and creates its branch, only when none is in progress. If step 3 did not run, its command for the tickets in progress tells you which.
 
 Tell the user to start a command by typing it: a "yes" starts nothing.

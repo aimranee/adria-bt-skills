@@ -205,6 +205,82 @@ class CommitMessage(FlowCase):
             self.assertEqual(stop.exception.code, 1)
 
 
+class TypeWord(FlowCase):
+    """A type that does not say whether it is a bug is put to the user, and the word the branch was made with is the one
+    the commits and the pull request keep."""
+
+    UNSURE = 'type: to confirm, "Incident" does not say whether it is a bug'
+
+    def kind(self, name):
+        self.ticket(issuetype={"name": name, "hierarchyLevel": 0})
+
+    def on(self, branch):
+        self.git = FakeGit(backend())
+        self.git.on["demo-backend"] = branch
+        self.templates(commit="{type}({key}): {summary}")
+
+    def test_branch_says_when_the_type_word_is_a_guess(self):
+        self.kind("Incident")
+        lines = self.lines("branch", "DEMO-12")
+        self.assertIn("  demo-backend: feature/DEMO-12-add-the-export-button", lines)
+        self.assertEqual(lines[-1], self.UNSURE)
+        self.assertNotIn(self.UNSURE, self.lines("branch", "DEMO-12", "--type", "bugfix"))
+        self.templates(branch="{key}/{summary}")
+        self.templates(remote=FRONTEND, branch="{key}/{summary}")
+        self.assertNotIn(self.UNSURE, self.lines("branch", "DEMO-12"), "no template asks for the word")
+
+    def test_a_known_type_is_not_asked_about(self):
+        for name in ("Bug", "Bogue", "Anomalie", "Story", "Task", "T\u00e2che", "Improvement", "Am\u00e9lioration",
+                     "New Feature", "Sub-task", "Subtask", "Sous-t\u00e2che", "R\u00e9cit", "Nouvelle fonctionnalit\u00e9"):
+            self.kind(name)
+            self.assertFalse([l for l in self.lines("branch", "DEMO-12") if l.startswith("type:")], name)
+
+    def test_commit_message_takes_the_word_of_the_branch_and_reads_nothing(self):
+        self.on("hotfix/DEMO-12-add-it")
+        self.assertEqual(self.lines("commit", "message", "DEMO-12", "--summary", "Fix it"),
+                         ["demo-backend: hotfix(DEMO-12): Fix it"])
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.lines("commit", "message", "DEMO-12", "--summary", "Fix it", "--type", "chore"),
+                         ["demo-backend: chore(DEMO-12): Fix it"])
+
+    def test_a_branch_that_is_not_the_tickets_or_starts_otherwise_decides_nothing(self):
+        for branch in ("hotfix/DEMO-123-add-it", "hotfix/XDEMO-12", "acme/hotfix/DEMO-12", "DEMO-12-hotfix",
+                       "hotfixes/DEMO-12", "hotfix/add-it", "develop", None):
+            self.on(branch)
+            self.assertEqual(self.lines("commit", "message", "DEMO-12", "--summary", "Fix it"),
+                             ["demo-backend: feature(DEMO-12): Fix it"], branch)
+
+    def test_a_branch_without_any_key_decides_only_for_a_type_that_does_not_say(self):
+        self.on("hotfix/add-it")
+        for name, word in (("Incident", "hotfix"), ("Story", "feature"), ("Bug", "bugfix")):
+            self.kind(name)
+            self.assertEqual(self.lines("commit", "message", "DEMO-12", "--summary", "Fix it"),
+                             [f"demo-backend: {word}(DEMO-12): Fix it"], name)
+            self.assertIn(f"  title: {word}(DEMO-12): Add the export button",
+                          self.lines("pr", "link", "--ticket", "DEMO-12"), name)
+        self.kind("Incident")
+        for branch in ("hotfix/DEMO-9-add-it", "add-it", "acme/hotfix/add-it"):
+            self.on(branch)
+            self.assertEqual(self.lines("commit", "message", "DEMO-12", "--summary", "Fix it"),
+                             ["demo-backend: feature(DEMO-12): Fix it"], branch)
+
+    def test_each_repository_has_the_word_of_its_own_branch(self):
+        self.templates(commit="{type}({key}): {summary}")
+        self.templates(remote=FRONTEND, commit="{type}({key}): {summary}")
+        self.git.on = {"demo-backend": "fix/DEMO-12-add-it", "demo-frontend": "develop"}
+        self.kind("Bug")
+        self.assertEqual(self.lines("commit", "message", "DEMO-12", "--summary", "Fix it"),
+                         ["demo-backend: fix(DEMO-12): Fix it", "demo-frontend: bugfix(DEMO-12): Fix it"])
+
+    def test_the_pull_request_title_takes_it_too(self):
+        self.on("refactor/DEMO-12_add-it")
+        self.ticket()
+        self.assertIn("  title: refactor(DEMO-12): Add the export button", self.lines("pr", "link"))
+        self.assertIn("  title: chore(DEMO-12): Add the export button", self.lines("pr", "link", "--type", "chore"))
+        self.on("DEMO-12-add-it")
+        self.assertIn("  title: feature(DEMO-12): Add the export button", self.lines("pr", "link"))
+
+
 class CommitCheck(FlowCase):
     def setUp(self):
         super().setUp()
