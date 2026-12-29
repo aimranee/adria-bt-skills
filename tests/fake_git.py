@@ -14,12 +14,12 @@ FRONTEND_SUBJECTS = ["(DEMO-13) Demo-App : Correction du tableau", "(DEMO-13) De
 
 def backend(**changes):
     return Repo(Path("demo-backend"), BACKEND, changes.get("subjects", BACKEND_SUBJECTS),
-                changes.get("branches", ["develop", "master", "origin", "feature/DEMO-9-eseal"]))
+                changes.get("branches", ["develop", "master", "origin", "feature/DEMO-9-eseal", "feature/DEMO-8-invite"]))
 
 
 def frontend(**changes):
     return Repo(Path("demo-frontend"), FRONTEND, changes.get("subjects", FRONTEND_SUBJECTS),
-                changes.get("branches", ["develop", "origin/bugfix/DEMO-4-columns"]))
+                changes.get("branches", ["develop", "origin/bugfix/DEMO-4-columns", "origin/feature/DEMO-3-roles"]))
 
 
 class FakeGit:

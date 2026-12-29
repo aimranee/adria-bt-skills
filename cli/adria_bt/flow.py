@@ -1,7 +1,8 @@
-"""The code flow: branch names, commit subjects and pull request links from the conventions setup stored, so that
+"""The code flow: branch names, commit subjects and pull request links from each repository's conventions, so that
 no skill invents one, and the base each branch goes back to, from the repository's own branches.
 
-Reads only: local files, local git, and one Jira read per ticket. Each command function returns the lines to print.
+Reads only: local files, local git, and one Jira read per ticket, the project being the one of the ticket's key
+(its configuration is detected and stored at its first use). Each command function returns the lines to print.
 A placeholder that cannot be filled stays in the name and a `missing:` line says why: nothing is guessed.
 """
 import re
@@ -13,7 +14,7 @@ from urllib.parse import quote
 
 from . import config, setup
 from .http import ApiError
-from .jira import Refused, printable
+from .jira import Refused, printable, project_of
 
 SLUG_MAX = 50
 PLACEHOLDER_RE = re.compile(r"\{(%s)\}" % "|".join(setup.PLACEHOLDERS))
@@ -47,30 +48,36 @@ class Repo:
     name: str              # short, as setup names it
     remote: str            # normalised
     path: object
-    commit: str = None     # stored templates
+    commit: str = None     # templates, stored or read from the history
     branch: str = None
 
 
 @dataclass
 class Folder:
-    cfg: dict
-    module_name: str
     repos: list
+    projects: list         # the keys of the reachable projects: what reads as a ticket key
 
-    @property
-    def module(self):
-        return self.cfg["modules"][self.module_name]
+    def key_in(self, text):
+        """The first ticket key of a reachable project in a branch name, None when there is none."""
+        pattern = setup.key_pattern(self.projects)
+        found = pattern.search(text or "") if pattern else None
+        return found.group() if found else None
 
 
 def open_folder(path, git):
-    """The configured folder at `path`; the same ConfigError as elsewhere when it is not configured."""
+    """The repositories at `path` with their templates. ConfigError when there is none with an origin."""
     found = [r for r in git.repositories(path) if r.remote]
-    cfg, name = config.resolve([r.remote for r in found], config.projects())
-    stored = setup.stored_templates()
+    if not found:
+        raise config.ConfigError(f"{path}: no git repository with an origin remote here or in its sub-folders")
+    projects = [p["key"] for p in setup.reachable_projects()]
+    stored, key_re = setup.stored_templates(), setup.key_pattern(projects)
     names = setup.short_names([r.remote for r in found])
-    repos = [Repo(names[r.remote], r.remote, r.path, stored.get(r.remote, {}).get("commit"),
-                  stored.get(r.remote, {}).get("branch")) for r in found]
-    return Folder(cfg, name, repos)
+    repos = [Repo(names[r.remote], r.remote, r.path, **setup.templates(r, stored, key_re)) for r in found]
+    return Folder(repos, projects)
+
+
+def _none_found(kind, name):
+    return f"no {kind} template stored or found in the history; run: adria repo set --repo {name} --{kind} TEMPLATE"
 
 
 def fill(template, values):
@@ -107,9 +114,10 @@ def sprint_number(cfg, fields):
     return numbers.pop() if len(numbers) == 1 else None
 
 
-def title_of(fields, prefix):
-    """The ticket's summary without the module's title prefix."""
-    return re.sub(r"^\s*%s\s*:\s*" % re.escape(prefix), "", fields["summary"], flags=re.I).strip()
+def title_of(fields):
+    """The ticket's summary without its title prefix."""
+    summary = fields["summary"]
+    return (summary.partition(":")[2] if setup.title_prefix(summary) else summary).strip()
 
 
 def slug(text):
@@ -134,12 +142,14 @@ def commit_messages(folder, connect, key, summary, type_=None, sprint=None):
     wanted = {name for repo in folder.repos for name in PLACEHOLDER_RE.findall(repo.commit or "")}
     values = {"key": key, "summary": summary, "type": type_, "sprint": sprint}
     if ("type" in wanted and not type_) or ("sprint" in wanted and not sprint):
-        fields = read_ticket(connect(), folder.cfg, key)
-        values.update(type=type_ or type_word(fields), sprint=sprint or sprint_number(folder.cfg, fields))
+        jira = connect()
+        cfg = setup.load_project(lambda: jira, project_of(key), sprints="sprint" in wanted)
+        fields = read_ticket(jira, cfg, key)
+        values.update(type=type_ or type_word(fields), sprint=sprint or sprint_number(cfg, fields))
     lines, left = [], []
     for repo in folder.repos:
         if not repo.commit:
-            lines.append(f"{repo.name}: no commit template stored; run: adria setup")
+            lines.append(f"{repo.name}: {_none_found('commit', repo.name)}")
             continue
         subject, unfilled = fill(repo.commit, values)
         left += unfilled
@@ -160,26 +170,26 @@ def check_message(folder, repo, message, branch_name):
     if setup.is_merge(subject) or NOT_CHECKED_RE.match(subject):
         return []
     if not repo.commit:
-        return [f"no commit template is stored for {repo.name}, so the message is not checked; run: adria setup"]
-    project = folder.cfg["key"]
-    in_branch = setup.key_pattern({project}).search(branch_name or "")
-    branch_key = in_branch.group() if in_branch else None
+        return [f"no commit template is stored for {repo.name} or found in its history, so the message is not checked; "
+                f"run: adria repo set --repo {repo.name} --commit TEMPLATE"]
+    branch_key = folder.key_in(branch_name)
     pattern = "".join(PARTS[piece] if i % 2 else re.escape(piece)
                       for i, piece in enumerate(PLACEHOLDER_RE.split(repo.commit)))
     fits = re.fullmatch(pattern, subject)
     keys = list(fits.groups()) if fits else [m.group() for m in setup.ANY_KEY_RE.finditer(subject)]
-    ours = [k for k in keys if k.rsplit("-", 1)[0] == project]
+    ours = [k for k in keys if not folder.projects or project_of(k) in folder.projects]
     problems = []
     if not fits:
         word = setup.TYPE_RE.search(branch_name or "")
-        example, _ = fill(repo.commit, {"key": branch_key or f"{project}-123", "sprint": "1",
+        other = f"{folder.projects[0] if folder.projects else 'ABC'}-123"
+        example, _ = fill(repo.commit, {"key": branch_key or other, "sprint": "1",
                                         "type": word.group() if word else "feature", "summary": "Say what changed"})
         problems.append(f'the subject does not fit the commit template of {repo.name}, "{repo.commit}"; '
                         f'for example "{example}"')
     if not keys:
         problems.append("the subject has no ticket key")
     elif not ours:
-        problems.append(f"{keys[0]} is not a {project} ticket")
+        problems.append(f"{keys[0]} is not a ticket of a project you can see")
     elif branch_key and branch_key not in ours:
         problems.append(f"the subject says {ours[0]} but the branch {branch_name} is for {branch_key}")
     return problems
@@ -369,7 +379,6 @@ def _pushed(state, source):
 
 def pull_requests(folder, git, connect, base=None, ticket=None, type_=None, sprint=None):
     """What the user needs to open the pull request of each repository that is on a work branch. Pushes nothing."""
-    project, prefix = folder.cfg["key"], folder.module["titlePrefix"]
     tickets, jira = {}, None
     lines, left, key_left, found = [], [], None, False
     for repo in folder.repos:
@@ -396,32 +405,32 @@ def pull_requests(folder, git, connect, base=None, ticket=None, type_=None, spri
         lines.append(f"{repo.name}: {printable(source)} -> {dest}")
         if target.alternatives:
             lines.append(f"  base: {_to_confirm(target)}")
-        in_branch = setup.key_pattern({project}).search(source)
-        key = ticket or (in_branch.group() if in_branch else None)
+        key = ticket or folder.key_in(source)
         if not key:
-            lines.append(f"  ticket: no {project} key in the branch name; pass --ticket KEY")
+            lines.append("  ticket: no reachable ticket key in the branch name; pass --ticket KEY")
         else:
             if key not in tickets:
                 jira = jira or connect()
+                cfg = setup.load_project(lambda: jira, project_of(key), sprints="{sprint}" in (repo.commit or ""))
                 try:
-                    tickets[key] = read_ticket(jira, folder.cfg, key)
+                    tickets[key] = cfg, read_ticket(jira, cfg, key)
                 except ApiError as e:
                     if e.status != 404:
                         raise
-                    tickets[key] = None
-            fields = tickets[key]
+                    tickets[key] = cfg, None
+            cfg, fields = tickets[key]
             if fields is None:
                 lines.append(f"  ticket: {key} could not be read (HTTP 404)")
             else:
                 lines.append(f"  ticket: {key} {printable(fields['summary'])}")
                 if repo.commit:
                     title, unfilled = fill(repo.commit, {
-                        "key": key, "summary": printable(title_of(fields, prefix)), "type": type_ or type_word(fields),
-                        "sprint": sprint or sprint_number(folder.cfg, fields)})
+                        "key": key, "summary": printable(title_of(fields)), "type": type_ or type_word(fields),
+                        "sprint": sprint or sprint_number(cfg, fields)})
                     left, key_left = left + unfilled, key if unfilled else key_left
                     lines.append(f"  title: {title}")
                 else:
-                    lines.append("  title: no commit template stored; run: adria setup")
+                    lines.append(f"  title: {_none_found('commit', repo.name)}")
         url = pull_request_url(repo.remote, source, dest)
         lines.append(f"  open: {url}" if url
                      else f"  open: no pull request link is known for {repo.remote.split('/')[0]}")
@@ -434,22 +443,18 @@ def pull_requests(folder, git, connect, base=None, ticket=None, type_=None, spri
 # ---------- branch ----------
 
 def branch(folder, jira, key, account_id, type_=None, sprint=None):
-    cfg, module = folder.cfg, folder.module
+    cfg = setup.load_project(lambda: jira, project_of(key),
+                             sprints=any("{sprint}" in (r.branch or "") for r in folder.repos))
     fields = read_ticket(jira, cfg, key)
     lines, left = [], []
-    wrong = []
     if (fields.get("assignee") or {}).get("accountId") != (account_id or jira.me()["accountId"]):
-        wrong.append("is not assigned to you")
-    if fields["project"]["key"] != cfg["key"] or (fields.get("parent") or {}).get("key") != module["epic"]:
-        wrong.append(f"is not in module {folder.module_name} (epic {module['epic']})")
-    if wrong:
-        lines.append(f"warning: {key} " + " and ".join(wrong))
+        lines.append(f"warning: {key} is not assigned to you")
     lines.append(f"{key}: {printable(fields['summary'])} ({fields['issuetype']['name']}, {fields['status']['name']})")
     values = {"key": key, "type": type_ or type_word(fields), "sprint": sprint or sprint_number(cfg, fields),
-              "summary": slug(title_of(fields, module["titlePrefix"]))}
+              "summary": slug(title_of(fields))}
     for repo in folder.repos:
         if not repo.branch:
-            lines.append(f"  {repo.name}: no branch template stored; run: adria setup")
+            lines.append(f"  {repo.name}: {_none_found('branch', repo.name)}")
             continue
         name, unfilled = fill(repo.branch, values)
         left += unfilled

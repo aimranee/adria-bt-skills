@@ -8,6 +8,7 @@ from adria_bt.http import Client
 from .fake_mytime import GRAPHQL_PATH, TOKEN_PATH, FakeMyTime
 
 ME = "acc-me"
+# `modules` is what an earlier version stored: nothing reads it, and files that hold it keep working
 PROJECT = {"key": "DEMO", "language": "en",
            "stages": {"todo": "To Do", "doing": "In Progress", "review": "Validation", "done": "Done"},
            "ticketTypes": ["Story", "Bug"], "sprintField": "customfield_1",
@@ -34,6 +35,7 @@ WORKFLOW = [_status("To Do", "new"), _status("In Progress", "indeterminate"),
 class FakeJira:
     def __init__(self):
         self.calls = []       # (method, path, body)
+        self.past_sprints = False   # tickets were in a sprint lately, though none may be open now
         self.sprints = [{"id": 7, "name": "Sprint 7", "state": "active"}]
         self.issues = {"DEMO-1": _issue("Epic", 1, summary="Demo-App epic"), "DEMO-5": _issue(),
                        "DEMO-6": _issue(assignee="acc-other")}
@@ -41,6 +43,7 @@ class FakeJira:
         # what the setup reads
         self.mytime = FakeMyTime()
         self.projects = ["DEMO", "OTHER"]
+        self.names = {}       # {project key: its name}; a key without one is named after itself
         self.project_page = 50
         self.fields = [{"id": "summary", "schema": {"type": "string"}},
                        {"id": "customfield_1", "name": "Sprint",
@@ -58,8 +61,10 @@ class FakeJira:
         self.intercept = None         # f(method, path, body) -> None (carry on), (status, bytes), or raises (e.g. OSError)
         self.keep_transitions = False  # a transition answers 204 but the status does not change
 
-    def add_ticket(self, key, summary, parent=None, project="DEMO", kind="Story", level=0):
-        self.issues[key] = _issue(kind, level, summary=summary, parent=parent, project=project)
+    def add_ticket(self, key, summary, parent=None, project="DEMO", kind="Story", level=0, status="To Do",
+                   assignee=ME):
+        self.issues[key] = _issue(kind, level, summary=summary, parent=parent, project=project, status=status,
+                                  assignee=assignee)
 
     @property
     def writes(self):
@@ -99,7 +104,8 @@ class FakeJira:
         if bare == "/rest/api/3/project/search":
             start, size = int(query.get("startAt", ["0"])[0]), min(self.project_page, int(query.get("maxResults", ["50"])[0]))
             page = self.projects[start:start + size]
-            return self._ok({"values": [{"key": k} for k in page], "isLast": start + size >= len(self.projects)})
+            return self._ok({"values": [{"key": k, "name": self.names.get(k, f"{k} project")} for k in page],
+                             "isLast": start + size >= len(self.projects)})
         if bare == "/rest/api/3/user":
             who = query["accountId"][0]
             assert query.get("expand") == ["groups"], path
@@ -140,6 +146,8 @@ class FakeJira:
 
     def _shown(self, key):
         f = dict(self.issues[key]["fields"])
+        status = f["status"]["name"]
+        f["status"] = {"name": status, "statusCategory": {"key": self._category(status)}}
         parent = f.get("parent")
         if parent:
             p = self.issues[parent]["fields"]
@@ -176,6 +184,11 @@ class FakeJira:
                     and self._category(v["fields"]["status"]["name"]) != "done"
                     and (not scope or k.startswith(f"{scope.group(1)}-"))]
             return self._ok({"issues": [self._shown(k) for k in mine[:limit]]})
+        if "assignee = currentUser() ORDER BY updated" in jql:   # my recent tickets, finished ones included
+            scope = re.match(r"project = (\S+) AND ", jql)
+            mine = [k for k, v in self.issues.items() if (v["fields"]["assignee"] or {}).get("accountId") == ME
+                    and (not scope or v["fields"]["project"]["key"] == scope.group(1))]
+            return self._ok({"issues": [self._shown(k) for k in mine[:limit]]})
         keys = re.search(r"key in \(([^)]*)\)", jql)
         if keys:
             wanted = [k.strip() for k in keys.group(1).split(",")]
@@ -186,11 +199,16 @@ class FakeJira:
         if "openSprints()" in jql:
             if self.sprint_search_fails:
                 return 400, b'{"errorMessages": ["no sprint field"]}'
+            if "sprint is not EMPTY AND updated >= -90d" in jql and self.past_sprints:
+                return self._ok({"issues": [{"key": "DEMO-5", "fields": {"customfield_1": self.sprints}}]})
             issues = [{"key": "DEMO-5", "fields": {"customfield_1": self.sprints}}] if self.sprints else []
             return self._ok({"issues": issues})
         if "issuetype in (" in jql:
-            return self._ok({"issues": [{"key": k, "fields": {"summary": v["fields"]["summary"]}}
-                                        for k, v in self.issues.items() if v["fields"]["issuetype"]["hierarchyLevel"] == 1]})
+            scope = re.match(r"project = (\S+) AND ", jql).group(1)
+            found = [{"key": k, "fields": {"summary": v["fields"]["summary"]}} for k, v in self.issues.items()
+                     if v["fields"]["issuetype"]["hierarchyLevel"] == 1 and v["fields"]["project"]["key"] == scope
+                     and self._category(v["fields"]["status"]["name"]) != "done"]
+            return self._ok({"issues": found[:limit]})
         if "ORDER BY created" in jql:
             titles = self.my_titles if "currentUser()" in jql else self.project_titles
             return self._ok({"issues": [{"key": f"DEMO-{i}", "fields": {"summary": t}} for i, t in enumerate(titles)][:limit]})

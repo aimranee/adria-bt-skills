@@ -1,9 +1,10 @@
 """adria: guarded Jira and MyTime access for the adria-bt skills.
 
-  setup [PATH] [--set key=value ...] [--dry-run]   configure everything for a folder; asks only what it cannot infer
-        [--fresh]                                  detect the folder's configuration again instead of keeping it
-  status [PATH]                                    what is configured for a folder and what is missing
-  context [PATH] [--json]                          who and where I am, from local files only (no network)
+  setup [--set language=fr|en|project] [--set detail=full|light] [--dry-run]
+                                                   configure this machine: who you are, your roles, the projects
+                                                   you reach; works in any folder
+  status [PATH]                                    what is configured, what is missing, the folder's templates
+  context [PATH] [--json]                          who and where I am, from local files and git only (no network)
   auth email                                       candidates for the Jira account email, from local files and git
   auth open jira                                   open the page where the Jira API token is created
   auth set jira --from-clipboard [--email E]       check the token on the clipboard, store it, clear the clipboard;
@@ -11,7 +12,15 @@
   auth set jira [--email E] [--from-claude-json]   store the Jira API token (asked for, never echoed)
   auth status                                      check the stored token
   whoami                                           the Jira account in use
-  project show [PATH]                              project and module configured for a folder
+  project list [--json]                            the projects you reach, those with your recent tickets first
+  project show KEY [--json]                        a project's stages, ticket types, language and sprints
+  project setup KEY [--set stage.STAGE=STATUS] [--set language=fr|en] [--fresh] [--dry-run]
+                                                   detect a project, change what was detected, or with --fresh
+                                                   detect it again
+  epic list [PATH] [--project KEY] [--json]        the epics you may mean, from your recent tickets and the folder's
+                                                   history (read-only)
+  repo set [PATH] [--repo NAME] [--commit TEMPLATE] [--branch TEMPLATE] [--dry-run]
+                                                   store a repository's templates instead of reading its history
   sprint active PROJECT                            the project's active sprint
   ticket get KEY                                   one ticket with its description
   ticket mine [--project KEY]                      my open tickets, each with the blockers still open
@@ -38,8 +47,12 @@
                                                    parental (paternity or maternity leave)
   mytime leave --find KIND                         search Jira for the shared ticket of a kind; reads only
 
-Plan: {"module": "<name>", "sprint": <id>|"none" (optional),
+Plan: {"project": "ABC", "epic": "ABC-1", "titlePrefix": "<text before the colon>", "sprint": <id>|"none" (optional),
        "tickets": [{"ref", "type", "summary", "description" (markdown), "blockedBy": [ref or KEY]}]}
+The epic must be an open epic of that project; the title prefix is one line without a colon.
+A project's configuration is detected and stored the first time a command needs it (ticket create and move, branch,
+commit message, pr link, sprint active, project show), said on stderr, --dry-run included: it is a local file. When a
+stage cannot be told, nothing is stored and the command exits 3 with the `project setup` commands that settle it.
 MyTime plan: {"entries": [{"date": "YYYY-MM-DD", "ticket", "hours" (1 to 8), "description",
               "type": NORMAL|REMOTE|DEPLACEMENT|HORS_PRODUCTION (optional, NORMAL)}]}
 Not in MyTime here: recurring entries, overtime, travel expenses, approving a member's week as the team lead,
@@ -60,7 +73,7 @@ import sys
 
 from . import adf, config, flow, hooks, setup, timesheet
 from .http import ApiError, Client
-from .jira import KEY_RE, Jira, Partial, Refused, block_links, check_plan_shape, open_blockers, printable
+from .jira import KEY_RE, Jira, Partial, Refused, block_links, check_plan_shape, open_blockers, printable, project_of
 from .mytime import MyTime, MyTimeError
 
 
@@ -135,7 +148,7 @@ def cmd_auth_open(args):
 
 
 def cmd_setup(args):
-    print(setup.run(args.path, args.set, _connect, setup.Git(), dry_run=args.dry_run, fresh=args.fresh).render())
+    print(setup.run(args.set, _connect, dry_run=args.dry_run).render())
 
 
 def cmd_status(args):
@@ -156,20 +169,53 @@ def cmd_whoami(args):
     print(f"{me['displayName']} ({me['accountId']})")
 
 
+def _json(value):
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def cmd_project_list(args):
+    found = setup.project_list(_jira())
+    if args.json:
+        return _json(found)
+    for p in found:
+        recent = f"  ({p['mine']} recent ticket(s) of yours)" if p["mine"] else ""
+        print(f"{p['key']:<10} {printable(p['name'])}{recent}")
+
+
 def cmd_project_show(args):
-    cfg, name = config.resolve(config.remotes(args.path), config.projects())
-    module = cfg["modules"][name]
-    print(f"project {cfg['key']}, module {name}")
-    print(f"  title: {module['titlePrefix']}: <summary>")
-    print(f"  epic: {module['epic']}")
-    print(f"  ticket types: {', '.join(cfg['ticketTypes'])}")
-    print("  stages: " + ", ".join(f"{s}={cfg['stages'][s]}" for s in config.STAGES))
-    print(f"  sprints: {'yes' if cfg.get('sprintField') else 'no'}")
-    print(f"  language: {cfg.get('language', 'not set')}")
+    cfg = setup.load_project(_jira, args.key, sprints=True)
+    shown = {"key": cfg["key"], "language": cfg.get("language"), "stages": cfg["stages"],
+             "ticketTypes": cfg["ticketTypes"], "sprints": bool(cfg.get("sprintField"))}
+    if args.json:
+        return _json(shown)
+    print(f"project {shown['key']}")
+    print(f"  language: {shown['language'] or 'not set'}")
+    print("  stages: " + ", ".join(f"{s}={v}" for s, v in shown["stages"].items()))
+    print(f"  ticket types: {', '.join(shown['ticketTypes'])}")
+    print(f"  sprints: {'yes' if shown['sprints'] else 'no'}")
+
+
+def cmd_project_setup(args):
+    print(setup.setup_project(_jira, args.key, args.set, fresh=args.fresh, dry_run=args.dry_run).render())
+
+
+def cmd_epic_list(args):
+    found = setup.epic_list(_jira(), setup.Git().repositories(args.path), args.project)
+    if args.json:
+        return _json(found)
+    for e in found:
+        prefixes = ", ".join(f"{p['text']} ({p['tickets']})" for p in e["prefixes"])
+        print(f"{e['key']}  {e['summary']}  [{e['project']}]  here {e['here']}, mine {e['mine']}"
+              + (f"  prefixes: {prefixes}" if prefixes else ""))
+    if not found:
+        print(f"project {args.project} has no open epic" if args.project else
+              "no epic found in your recent tickets or this folder's history; "
+              "list a project's open epics with: adria epic list --project KEY")
 
 
 def cmd_sprint_active(args):
-    sprint = _jira().active_sprint(config.project(args.project))
+    jira = _jira()
+    sprint = jira.active_sprint(setup.load_project(lambda: jira, args.project, sprints=True))
     print(f"{sprint[1]} ({sprint[0]})" if sprint else f"{args.project} does not use sprints")
 
 
@@ -209,13 +255,14 @@ def _ticket_part(value):
     return plan_fingerprint(data)[:8]
 
 
-def _changed_since(approved, shown, cfg, module, sprint, sprint_name):
+def _changed_since(approved, shown, project, sprint, sprint_name):
     """Why a create approved as `approved` is not what would be sent now; `shown` is what a dry run would print."""
     now, then = shown.split("-"), approved.split("-")
     what, details = [], []
     if then[1:2] != now[1:2]:
         what.append("the configuration")
-        details.append(f'it now gives project {cfg["key"]}, epic {module["epic"]}, titles "{module["titlePrefix"]}: "')
+        details.append(f"what would be sent for project {project} is not what was shown: its configuration or your "
+                       "account changed")
     if then[2:] != now[2:]:
         what.append("the sprint")
         details.append("it is now none" if sprint is None else
@@ -236,19 +283,16 @@ def cmd_ticket_create(args):
         raise Refused(f"the plan file changed since the dry run: run the dry run again, {THEN_APPROVE}")
     plan = json.loads(data.decode("utf-8"))
     check_plan_shape(plan)
-    all_projects = config.projects()
-    owners = [c for c in all_projects.values() if plan.get("module") in (c.get("modules") or {})]
-    if len(owners) != 1:
-        raise Refused(f"module {plan.get('module')!r} is configured in {len(owners)} projects, expected one")
-    cfg, shown = owners[0], []
+    jira, project, shown = _jira(args.dry_run), plan["project"], []
+    jira.visible_type_levels(project)   # a project the token cannot see is refused, not detected
+    cfg = setup.load_project(lambda: jira, project, sprints=True)
 
     def approve(requests, sprint, sprint_name):
         shown.append("-".join((plan_part, _ticket_part(requests), _ticket_part(sprint))))
         if not args.dry_run and args.approved != shown[0]:
-            raise Refused(_changed_since(args.approved, shown[0], cfg, cfg["modules"][plan["module"]],
-                                         sprint, sprint_name))
+            raise Refused(_changed_since(args.approved, shown[0], project, sprint, sprint_name))
 
-    created = _jira(args.dry_run).create_tickets(cfg, plan, approve)
+    created = jira.create_tickets(cfg, plan, approve)
     if args.dry_run:
         print(f"plan: {shown[0]}")
         print("dry run OK, nothing written")
@@ -257,8 +301,10 @@ def cmd_ticket_create(args):
 
 
 def cmd_ticket_move(args):
-    cfg = config.project(args.key.split("-")[0])
-    status = _jira(args.dry_run).move(cfg, args.key, args.stage)
+    Jira.check_movable(args.stage)
+    jira = _jira(args.dry_run)
+    cfg = setup.load_project(lambda: jira, project_of(args.key))
+    status = jira.move(cfg, args.key, args.stage)
     if status is None:   # already there, and move has said so
         return
     print(f"dry run OK, {args.key} would move to {status}" if args.dry_run else f"{args.key} is in {status}")
@@ -272,6 +318,11 @@ def cmd_branch(args):
 
 def cmd_base(args):
     print("\n".join(flow.bases(setup.Git(), args.path, every=args.all)))
+
+
+def cmd_repo_set(args):
+    print(setup.set_templates(setup.Git().repositories(args.path), args.repo, args.commit, args.branch,
+                              dry_run=args.dry_run).render())
 
 
 def cmd_commit_message(args):
@@ -388,6 +439,12 @@ def _add_fill_options(parser):
     parser.add_argument("--sprint", type=_sprint_number, help="the {sprint} number, when the ticket gives none")
 
 
+def _project_key(text):
+    if not config.PROJECT_KEY_RE.fullmatch(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a Jira project key like ABC")
+    return text
+
+
 def _ticket_key(text):
     if not KEY_RE.fullmatch(text):
         raise argparse.ArgumentTypeError(f"{text!r} is not a ticket key like ABC-123")
@@ -423,10 +480,8 @@ def _parser():
     groups.add_parser("whoami").set_defaults(run=cmd_whoami)
 
     s = groups.add_parser("setup")
-    s.add_argument("path", nargs="?", default=".")
-    s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
-    s.add_argument("--fresh", action="store_true",
-                   help="detect this folder's configuration again instead of keeping what is stored")
+    s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="language=fr|en|project or detail=full|light")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(run=cmd_setup)
     s = groups.add_parser("status")
@@ -439,13 +494,31 @@ def _parser():
     s.set_defaults(run=cmd_context)
 
     project = groups.add_parser("project").add_subparsers(dest="action", required=True)
+    s = project.add_parser("list")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(run=cmd_project_list)
     s = project.add_parser("show")
-    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("key", type=_project_key)
+    s.add_argument("--json", action="store_true")
     s.set_defaults(run=cmd_project_show)
+    s = project.add_parser("setup")
+    s.add_argument("key", type=_project_key)
+    s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="stage.<stage>=STATUS or language=fr|en")
+    s.add_argument("--fresh", action="store_true", help="detect the project again instead of keeping what is stored")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(run=cmd_project_setup)
+
+    epic = groups.add_parser("epic").add_subparsers(dest="action", required=True)
+    s = epic.add_parser("list")
+    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("--project", type=_project_key)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(run=cmd_epic_list)
 
     sprint = groups.add_parser("sprint").add_subparsers(dest="action", required=True)
     s = sprint.add_parser("active")
-    s.add_argument("project")
+    s.add_argument("project", type=_project_key)
     s.set_defaults(run=cmd_sprint_active)
 
     ticket = groups.add_parser("ticket").add_subparsers(dest="action", required=True)
@@ -477,6 +550,15 @@ def _parser():
     s.add_argument("path", nargs="?", default=".")
     s.add_argument("--all", action="store_true")
     s.set_defaults(run=cmd_base)
+
+    repo = groups.add_parser("repo").add_subparsers(dest="action", required=True)
+    s = repo.add_parser("set")
+    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("--repo", help="which repository, when the folder holds several")
+    s.add_argument("--commit", metavar="TEMPLATE", type=_one_line)
+    s.add_argument("--branch", metavar="TEMPLATE", type=_one_line)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(run=cmd_repo_set)
 
     commit = groups.add_parser("commit").add_subparsers(dest="action", required=True)
     s = commit.add_parser("message")

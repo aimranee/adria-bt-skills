@@ -9,6 +9,7 @@ import shlex
 import sys
 
 from . import config, flow, setup
+from .jira import printable
 
 # ---------- reading a shell command ----------
 
@@ -206,7 +207,7 @@ def _update_notice():
 
 
 def session_hook(event, git):
-    """SessionStart: who the user is here and what the conventions are, from what setup stored. After an update,
+    """SessionStart: who the user is and what each repository's conventions are, from local files and git. After an update,
     one JSON object that also tells the user, else the plain text."""
     folder = _folder_block(event, git)   # first: if it fails, the notice is not used up
     notice = _update_notice()
@@ -220,28 +221,42 @@ def session_hook(event, git):
                                "additionalContext": f"{context}\n\n{block}" if block else context}})
 
 
+ROLE_PROJECTS = 3    # how many projects are named after a role that is not the usual one
+
+
+def _role(roles):
+    """The role in a few words: the usual one, then where it differs."""
+    if not roles:
+        return "role not set"
+    values = list(roles.values())
+    usual = max(setup.ROLES, key=values.count)
+    said = [f"role {usual}"]
+    for other in dict.fromkeys(v for v in values if v != usual):
+        keys = sorted(k for k, v in roles.items() if v == other)
+        more = f" and {len(keys) - ROLE_PROJECTS} more" if len(keys) > ROLE_PROJECTS else ""
+        said.append(f"{other} in {', '.join(keys[:ROLE_PROJECTS])}{more}")
+    return "; ".join(said)
+
+
 def _folder_block(event, git):
-    """What setup stored about the session's folder, as (first lines, one line per repository, last lines); None
+    """What adria knows about the session's folder, as (first lines, one line per repository, last lines); None
     where there is no repository."""
     ctx = setup.context(event["cwd"], git)
     if not ctx["repos"]:
         return None
-    project, module, ticket = ctx["project"], ctx["module"], ctx["ticket"]
-    if not project:
-        return ["adria-bt: this folder is not configured; /adria-bt:setup configures it."], [], []
-    head = ["adria-bt configuration of this folder:",
-            f"user: {ctx['user']['name'] or 'unknown'}, role {ctx['user']['role'] or 'not set'}",
-            f"project: {project['key']}, module {module['name']}",
-            f"tickets: epic {module['epic']}, titles \"{module['titlePrefix']}: <summary>\", "
-            f"language {ticket['language'] or 'not set'}, detail {ticket['detail']}"]
-    tail = [f"not ready: {', '.join(ctx['missing'])}; /adria-bt:setup completes it"] if ctx["missing"] else []
-    tail.append("These come from adria-bt; use `adria` commands to read or write Jira here.")
-    names = setup.short_names([r["remote"] for r in ctx["repos"]])
+    if ctx["missing"]:
+        return (["adria-bt: not configured on this machine; /adria-bt:setup configures it once for every project."],
+                [], [])
+    user, ticket = ctx["user"], ctx["ticket"]
+    language = f"language {ticket['language']}" if ticket["language"] else "language of each project"
+    head = ["adria-bt is configured on this machine:", f"user: {printable(user['name']) or 'unknown'}, {_role(user['roles'])}",
+            f"tickets: {language}, detail {ticket['detail']}"]
+    tail = ["The Jira project and epic are chosen in /adria-bt:spec; use `adria` commands to read or write Jira here."]
 
     def quoted(template):
-        return f'"{template}"' if template else "none stored"
+        return f'"{printable(template)}"' if template else "none"
 
-    repos = [f"{names[r['remote']]}: commit {quoted(r['commit'])}, branch {quoted(r['branch'])}" for r in ctx["repos"]]
+    repos = [f"{printable(r['name'])}: commit {quoted(r['commit'])}, branch {quoted(r['branch'])}" for r in ctx["repos"]]
     return head, repos, tail
 
 

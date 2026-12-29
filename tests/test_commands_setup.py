@@ -50,11 +50,11 @@ class CommandCase(unittest.TestCase):
             self.fake.add_ticket(f"DEMO-{i}", f"Demo-App: ticket {i}", parent="DEMO-1")
         self.fake.mytime.functions["getTeams"] = [TEAM]
         self.git = FakeGit(backend(), frontend())
-        for target, new in ((commands, {"_connect": self.connect}),):
-            for name, value in new.items():
-                patcher = mock.patch.object(target, name, value)
-                patcher.start()
-                self.addCleanup(patcher.stop)
+        for name, value in (("_connect", self.connect),
+                            ("_jira", lambda dry_run=False: Jira(self.fake.client(), dry_run=dry_run))):
+            patcher = mock.patch.object(commands, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         patcher = mock.patch.object(S, "Git", lambda: self.git)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -72,61 +72,50 @@ class CommandCase(unittest.TestCase):
 
 class SetupCommand(CommandCase):
     def test_setup_prints_the_report_and_exits_zero(self):
-        code, out = self.run_main("setup", ".")
+        code, out = self.run_main("setup")
         self.assertEqual(code, 0)
         self.assertIn("set:", out)
         self.assertTrue(out.strip().endswith("setup complete"))
         self.assertTrue((self.home / "profile.json").exists())
 
+    def test_it_works_without_any_repository(self):
+        self.git = FakeGit()
+        self.assertEqual(self.run_main("setup")[0], 0)
+
     def test_dry_run_writes_nothing(self):
-        code, out = self.run_main("setup", ".", "--dry-run")
+        code, out = self.run_main("setup", "--dry-run")
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("dry run: nothing is written"))
         self.assertFalse(self.home.exists())
         self.assertFalse(self.settings.exists())
 
-    def test_fresh_detects_a_configured_folder_again(self):
-        self.run_main("setup", ".", "--set", "commit={key} - {summary}")
-        _, kept = self.run_main("setup", ".", "--dry-run")
-        code, out = self.run_main("setup", ".", "--fresh", "--dry-run")
-        self.assertEqual(code, 0)
-        self.assertNotIn("set:\n  repos.", kept)
-        self.assertIn("  repos.demo-backend.commit = {key}: {summary}", out.split("kept:")[0])
-
-    def test_help_names_the_fresh_flag(self):
-        out = io.StringIO()
-        with self.assertRaises(SystemExit), contextlib.redirect_stdout(out):
-            commands.main(["setup", "--help"])
-        self.assertIn("--fresh", out.getvalue())
-
-    def test_incomplete_still_exits_zero_and_set_is_repeatable(self):
-        self.git = FakeGit(backend(subjects=["wip"], branches=[]))
-        code, out = self.run_main("setup", ".", "--set", "project=DEMO", "--set", "prefix=Demo-App")
-        self.assertEqual(code, 0)
-        self.assertIn("setup incomplete: 3 choice(s) left", out)  # epic, commit, branch
-        self.assertIn('--set "epic=<EPIC-KEY>"', out)
+    def test_set_is_repeatable(self):
+        code, out = self.run_main("setup", "--set", "language=fr", "--set", "detail=light")
+        self.assertEqual(code, 0, out)
+        self.assertIn("profile.language = fr", out)
+        self.assertIn("profile.detail = light", out)
 
     def test_a_bad_set_is_an_error_with_exit_3(self):
-        code, out = self.run_main("setup", ".", "--set", "colour=red")
+        code, out = self.run_main("setup", "--set", "epic=DEMO-1")
         self.assertEqual(code, 3)
-        self.assertIn("unknown key", out)
+        self.assertIn("/adria-bt:spec", out)
 
     def test_dry_run_builds_the_jira_object_in_dry_run_mode(self):
-        self.run_main("setup", ".", "--dry-run")
-        self.run_main("setup", ".")
+        self.run_main("setup", "--dry-run")
+        self.run_main("setup")
         self.assertEqual(self.dry_flags, [True, False])
 
     def test_no_credentials_is_an_error_with_exit_3_and_changes_nothing(self):
         def none(dry_run=False):
             raise config.ConfigError("no jira credentials; run: adria auth open jira")
         with mock.patch.object(commands, "_connect", none):
-            code, out = self.run_main("setup", ".")
+            code, out = self.run_main("setup")
         self.assertEqual(code, 3)
         self.assertIn("no jira credentials", out)
         self.assertFalse(self.settings.exists())
 
     def test_usage_errors_exit_1_not_2_and_say_why_on_stderr(self):
-        for argv in (["ticket", "move"], ["nonsense"], ["setup", "--nope"], ["auth", "set"], []):
+        for argv in (["ticket", "move"], ["nonsense"], ["setup", "."], ["setup", "--fresh"], ["auth", "set"], []):
             err = io.StringIO()
             with self.assertRaises(SystemExit, msg=argv) as ctx, contextlib.redirect_stderr(err):
                 commands.main(argv)
@@ -140,52 +129,21 @@ class SetupCommand(CommandCase):
 
 
 class StatusCommand(CommandCase):
-    def test_an_unconfigured_folder_lists_what_is_missing(self):
+    def test_an_unconfigured_machine_lists_what_is_missing(self):
         code, out = self.run_main("status", ".")
         self.assertEqual(code, 0)
-        for text in ("jira credentials: missing", "credentials protection: missing", "profile: missing",
-                     "project: not configured", "demo-backend commit: missing"):
+        for text in ("jira credentials: missing", "credentials protection: missing", "profile: missing"):
             self.assertIn(text, out)
-        self.assertIn("status: not ready", out)
+        self.assertIn("status: not ready, missing jira credentials, profile, credentials protection", out)
 
     def test_the_hint_for_a_missing_token_is_a_command_that_works_with_nothing_stored(self):
         _, out = self.run_main("status", ".")
         self.assertIn("adria auth email", out)
         self.assertIn("adria auth set jira --from-clipboard --email <your Jira email>", out)
 
-    def test_a_configured_folder_is_ready(self):
-        config.save_credentials("jira", "me@test", TOKEN)
-        self.run_main("setup", ".")
-        code, out = self.run_main("status", ".")
-        self.assertEqual(code, 0)
-        self.assertTrue(out.strip().endswith("status: ready"), out)
-        for text in ("project: DEMO, module Demo-App, role dev", "stages: todo=To Do", "demo-backend commit: {key}: {summary}"):
-            self.assertIn(text, out)
-        self.assertNotIn(TOKEN, out)
-
     def test_status_never_touches_the_network(self):
         self.run_main("status", ".")
         self.assertEqual(self.fake.calls, [])
-
-
-class StatusLanguage(CommandCase):
-    def project_line(self):
-        return next(l for l in self.run_main("status", ".")[1].splitlines() if l.startswith("  sprints:"))
-
-    def test_the_project_line_names_no_language_when_the_project_has_none(self):
-        self.fake.my_titles = self.fake.project_titles = []
-        config.save_credentials("jira", "me@test", TOKEN)
-        self.run_main("setup", ".", "--set", "language=en")
-        path = self.home / "projects" / "DEMO.json"
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-        cfg.pop("language", None)
-        path.write_text(json.dumps(cfg), encoding="utf-8")
-        out = self.run_main("status", ".")[1]
-        self.assertIn(", language en", out, "the profile line")
-        self.assertEqual(self.project_line(), "  sprints: yes")
-        cfg["language"] = "fr"
-        path.write_text(json.dumps(cfg), encoding="utf-8")
-        self.assertEqual(self.project_line(), "  sprints: yes, language fr")
 
 
 class AuthOpen(CommandCase):

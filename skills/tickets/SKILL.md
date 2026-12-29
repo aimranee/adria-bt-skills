@@ -1,6 +1,6 @@
 ---
 name: tickets
-description: Split a spec or the current conversation into Jira tickets for this folder's module, and create them through the adria CLI once the user approves.
+description: Split a spec or the current conversation into Jira tickets under the epic you choose, and create them through the adria CLI once the user approves.
 disable-model-invocation: true
 ---
 
@@ -9,6 +9,8 @@ Break a spec, plan or conversation into **tickets**: tracer-bullet vertical slic
 ## Calling the CLI
 
 Run `adria <args>` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead.
+
+When an `error:` lists `adria project setup <KEY> --set "stage.<stage>=<status>"` commands, the project's statuses do not say which one is that stage. Ask the user which status it is, saying in plain words what the stage means, with the listed statuses as the options, and that the answer is kept for this project. Run the command of the one they pick, in a single call with one `--set` per stage when several are listed, then run again what failed.
 
 ## Asking the user
 
@@ -28,11 +30,15 @@ If the tool is not available, ask in plain text with numbered options.
 
 Run `adria context --json`. When `ready` is false, show the user each entry of `missing`, suggest `/adria-bt:setup`, and stop.
 
-The steps below use `site`, `module.name`, `module.titlePrefix`, `module.epic`, `project.key`, `project.ticketTypes`, `project.sprints`, `ticket.language`, `ticket.detail` and `repos`.
+The steps below use `site`, `ticket.language`, `ticket.detail` and `repos`.
 
 ## 2. Gather the source
 
 Work from what the conversation already holds. When the user passes an argument, read it in full: a spec path with the Read tool, a ticket key with `adria ticket get <KEY>`. With neither and nothing in the conversation, look for `.scratch/*/spec.md` in the product folder and confirm with the user which one to use. None found: suggest `/adria-bt:challenge`, then `/adria-bt:spec`, and stop.
+
+**Where the tickets go.** A spec names the Jira project, the epic and the title prefix in the three lines under its title. Take them from there without asking again. For one that is absent or `to choose`, or when there is no spec, read step 3 of `${CLAUDE_PLUGIN_ROOT}/skills/spec/SKILL.md` and ask for what is missing in the way it says, with "Stop here, create nothing" in place of "Decide later": no ticket can be written without the three. Then fill those lines in the spec, when there is one, and tell the user in one line.
+
+**The project.** Run `adria project show <KEY> --json` on the chosen project. The steps below use its `ticketTypes`, `sprints` and `language`. The **ticket language** is `ticket.language`, else the project's `language`. When both are null, ask French or English, recommending the one the user writes in and saying that the answer is kept for this project, then store it with `adria project setup <KEY> --set language=<fr|en>`.
 
 ## 3. Explore the code
 
@@ -58,13 +64,13 @@ Give each ticket its **blocking edges**: the tickets that must be done before it
 
 For each ticket:
 
-- **Type**: `Story` for a feature, `Bug` for a defect, taken from `project.ticketTypes`. When the type you need is not in that list, ask the user which listed type to use, recommending the closest in meaning, in either language: `Task` or `Tâche` for a feature when there is no `Story`, `Anomalie` for a defect.
-- **Summary**: short, starting with a capital, in `ticket.language`, and without the title prefix: the CLI adds `<titlePrefix>: ` itself.
+- **Type**: `Story` for a feature, `Bug` for a defect, taken from `ticketTypes`. When the type you need is not in that list, ask the user which listed type to use, recommending the closest in meaning, in either language: `Task` or `Tâche` for a feature when there is no `Story`, `Anomalie` for a defect.
+- **Summary**: short, starting with a capital, in the ticket language, and without the title prefix: the CLI adds `<titlePrefix>: ` itself.
 - **Description**: every property of what it delivers that a user would notice, as the source settled it. When the source did not settle one, make it a point to confirm in step 5: written in silently, it would put your decision in their ticket. Leave out file paths and code snippets: they go stale quickly.
 
 ## 5. Quiz the user
 
-Present the breakdown in `ticket.language`, each ticket in this layout:
+Present the breakdown in the ticket language, each ticket in this layout:
 
 ```
 **1. <titlePrefix>: <summary>**
@@ -83,13 +89,15 @@ A doubt is a decision the source did not make, or a merge, a split or a blocker 
 
 ## 6. Write the plan
 
-**Sprint.** When `project.sprints` is true, run `adria sprint active <project.key>`. It prints `<name> (<id>)`: put the id in the plan as `"sprint": <id>` and keep the name for step 8. When it is refused with `expected one active sprint, found ...`, show the sprints it lists and ask the user which one; `"none"` keeps the tickets out of every sprint. When `project.sprints` is false, leave `sprint` out.
+**Sprint.** When the project's `sprints` is true, run `adria sprint active <KEY>` on that project. It prints `<name> (<id>)`: put the id in the plan as `"sprint": <id>` and keep the name for step 8. When it is refused with `expected one active sprint, found ...`, show the sprints it lists and ask the user which one; `"none"` keeps the tickets out of every sprint. With `found none`, no sprint is open now: ask whether to create the tickets outside any sprint or to stop until one is open. When `sprints` is false, leave `sprint` out.
 
 **File.** Write the plan as UTF-8 JSON to `adria-plan-<feature>.json` in the system temp folder, the one printed by `python -c "import tempfile; print(tempfile.gettempdir())"`, never in a repository:
 
 ```json
 {
-  "module": "<module.name>",
+  "project": "<project key>",
+  "epic": "<epic key>",
+  "titlePrefix": "<title prefix>",
   "sprint": <id>,
   "tickets": [
     {"ref": "t1", "type": "Story", "summary": "<summary>", "description": "<markdown>", "blockedBy": []},
@@ -121,22 +129,22 @@ The CLI converts this markdown for Jira and knows only `#` headings, paragraphs,
 
 Run `adria ticket create "<plan>" --dry-run`.
 
-- **Exit 0**: a `sprint: <name> (<id>)` or `sprint: none` line, one `would create <ref>: <title>` line per ticket, the exact requests as `DRY-RUN POST` lines, `plan: <fingerprint>`, then `dry run OK, nothing written`. Keep the fingerprint for step 9 and go to step 8.
+- **Exit 0**: an `epic: <KEY> <title>` line, a `sprint: <name> (<id>)` or `sprint: none` line, one `would create <ref>: <title>` line per ticket, the exact requests as `DRY-RUN POST` lines, `plan: <fingerprint>`, then `dry run OK, nothing written`. Keep the fingerprint for step 9 and go to step 8.
 - **Exit 2**: a rule was broken and nothing was sent; the reasons are the indented lines after `REFUSED, nothing written:`. Fix the plan and run the dry run again. A refusal is a rule doing its job, so the fix keeps both the rule's intent and what the user approved:
   - A repeated prefix or a misspelt `ref`: fix it in the plan and tell the user in one line.
   - A title that is too long or an empty description: you are writing text the user has not seen. Fix it in the plan, then show the new title or the full new description, and carry it into step 8.
   - A refused type, a blocker that is an epic, `the blockedBy links form a cycle`: the breakdown itself has to change. Show the reason and the change you propose, and apply it only once the user agrees.
   - `expected one active sprint`: ask the user as in step 6.
-  - A reason about the module or the epic (`is configured in`, `is not configured in`, `is not an epic of`): the folder's configuration is wrong. Show the reason, suggest `/adria-bt:setup`, and stop.
+  - A reason about where the tickets go: a project the token cannot see, an epic that does not exist, is not an epic, belongs to another project or is done, or a title prefix that is empty, too long, on several lines or holds a colon. Show the reason and ask for another value as in step 2, correcting the spec's line too. When the project changes, read it again with `adria project show`: its types, sprints and language may differ.
 
   Never change the plan just to get past a refusal: switching a refused type for another, or dropping a blocker the user wanted, needs the user's agreement first.
 - **Exit 1 or 3**: show the `error:` line, or the output when there is none. When it names a Jira key from a `blockedBy`, ask the user for the right key and run the dry run again; otherwise stop.
 
 ## 8. Ask for the go-ahead
 
-Show the titles from the `would create` lines, and in full every title or description you changed since the user approved the breakdown. Then ask one question carrying the count ("Create this ticket" when there is only one), the epic (`module.epic`) and the sprint (the name on the dry run's `sprint:` line, or "no sprint"):
+Show the titles from the `would create` lines, and in full every title or description you changed since the user approved the breakdown. Then ask one question carrying the count ("Create this ticket" when there is only one), the epic (its title and key, from the dry run's `epic:` line), the project and the sprint (the name on the `sprint:` line, or "no sprint"):
 
-> Create these N tickets under <epic>, in <sprint>, assigned to you?
+> Create these N tickets under <epic title> (<epic key>), in project <KEY>, in <sprint>, assigned to you?
 
 The options are "Create N tickets", recommended, and "Create nothing". A requested change goes back to the step it concerns, then through the dry run and this question again. On "Create nothing", say that nothing was created and that running `/adria-bt:tickets` on the same source starts from it again. Name the decisions made during this run that the source does not hold, if any: they will be asked again unless the user notes them or adds them to the spec. The plan file is a temporary one, so leave it out.
 

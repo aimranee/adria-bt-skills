@@ -28,7 +28,7 @@ def nth(path_part, n, answer, method="POST"):
 
 
 def plan(*tickets, **extra):
-    return {"module": "Demo-App", "tickets": list(tickets), **extra}
+    return {"project": "DEMO", "epic": "DEMO-1", "titlePrefix": "Demo-App", "tickets": list(tickets), **extra}
 
 
 def ticket(ref, blocked_by=(), kind="Story", summary=None, description="## What\nDo it.\n\n- [ ] works"):
@@ -94,7 +94,6 @@ class CreateTickets(unittest.TestCase):
         self.assertEqual(self.fake.writes, [])
 
     def test_refuses_bad_plans(self):
-        self.refused({"module": "Nope", "tickets": [ticket("a")]}, "is not configured")
         self.refused(plan(), "no tickets")
         self.refused(plan(ticket("a"), ticket("a")), "unique ref")
         self.refused(plan(ticket("a", summary="Demo-App: Do a")), "must not repeat the prefix")
@@ -104,13 +103,6 @@ class CreateTickets(unittest.TestCase):
         self.refused(plan(ticket("a", ["b"]), ticket("b", ["a"])), "cycle")
         self.refused(plan(ticket("a", ["DEMO-1"])), "is an epic")
 
-    def test_refuses_when_the_configured_parent_is_not_an_epic(self):
-        cfg = copy.deepcopy(PROJECT)
-        cfg["modules"]["Demo-App"]["epic"] = "DEMO-5"
-        with self.assertRaises(Refused):
-            self.jira.create_tickets(cfg, plan(ticket("a")))
-        self.assertEqual(self.fake.writes, [])
-
     def test_refuses_without_exactly_one_active_sprint(self):
         self.fake.sprints = []
         self.refused(plan(ticket("a")), "expected one active sprint")
@@ -118,16 +110,98 @@ class CreateTickets(unittest.TestCase):
         self.refused(plan(ticket("a")), "expected one active sprint")
 
 
-class CreateUnderAnotherProjectsEpic(unittest.TestCase):
-    def test_an_epic_of_another_project_is_refused_and_nothing_is_sent(self):
-        fake = FakeJira()
-        fake.add_ticket("OTHER-1", "An epic elsewhere", project="OTHER", kind="Epic", level=1)
-        cfg = copy.deepcopy(PROJECT)
-        cfg["modules"]["Demo-App"]["epic"] = "OTHER-1"
+class ProjectEpicAndPrefix(unittest.TestCase):
+    """The plan says where the tickets go, so these refusals are the guardrail: nothing of a refused plan is sent."""
+
+    def setUp(self):
+        self.fake = FakeJira()
+        self.lines = []
+        self.jira = Jira(self.fake.client(), out=self.lines.append)
+
+    def refused(self, the_plan, *reasons, cfg=PROJECT):
         with self.assertRaises(Refused) as ctx:
-            Jira(fake.client(), out=lambda line: None).create_tickets(cfg, plan(ticket("a")))
-        self.assertEqual(ctx.exception.reasons, ["OTHER-1 is not an epic of DEMO"])
-        self.assertEqual(fake.writes, [])
+            self.jira.create_tickets(cfg, the_plan)
+        self.assertEqual(ctx.exception.reasons, list(reasons), the_plan)
+        self.assertEqual(self.fake.writes, [], "a refused plan must write nothing")
+
+    def add_epic(self, key, **fields):
+        self.fake.add_ticket(key, f"{key} epic", kind="Epic", level=1, project=key.split("-")[0], **fields)
+
+    def test_the_tickets_go_under_the_plans_epic_with_its_prefix(self):
+        self.add_epic("DEMO-2")
+        self.jira.create_tickets(PROJECT, plan(ticket("a"), epic="DEMO-2", titlePrefix=" Shop "))
+        [(_, _, body)] = self.fake.writes
+        self.assertEqual((body["fields"]["parent"], body["fields"]["summary"]), ({"key": "DEMO-2"}, "Shop: Do a"))
+
+    def test_a_title_of_two_lines_or_with_hidden_text_is_refused(self):
+        for summary in ("Do a\nepic: DEMO-2 Another", "Do a\u202eb", "Do\x1b[2Ja", "Do\u2028a"):
+            self.refused(plan(ticket("a", summary=summary)), "ticket a: summary must be one line of visible text")
+
+    def test_an_epic_named_by_its_former_key_is_shown_and_used_under_its_key_now(self):
+        read = self.jira.issue
+        self.jira.issue = lambda key, *fields: read("DEMO-1" if key == "OLD-1" else key, *fields)
+        self.jira.create_tickets(PROJECT, plan(ticket("a"), epic="OLD-1"))
+        self.assertEqual(self.lines[0], "epic: DEMO-1 Demo-App epic")
+        self.assertEqual(self.fake.writes[0][2]["fields"]["parent"], {"key": "DEMO-1"})
+
+    def test_the_epic_is_named_before_the_sprint_and_before_any_write(self):
+        seen = []
+        jira = Jira(self.fake.client(), out=lambda line: seen.append((line, len(self.fake.writes))))
+        self.fake.issues["DEMO-1"]["fields"]["summary"] = "Demo\u2028App epic"
+        jira.create_tickets(PROJECT, plan(ticket("a")))
+        self.assertEqual(seen[:2], [("epic: DEMO-1 Demo App epic", 0), ("sprint: Sprint 7 (7)", 0)])
+
+    def test_a_module_is_refused_and_the_three_fields_are_named(self):
+        self.refused({"module": "Demo-App", "tickets": [ticket("a")]},
+                     'the plan has "module", which no longer exists: name "project" (KEY), "epic" (KEY-1) and '
+                     '"titlePrefix" in its place')
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_project_the_token_cannot_see(self):
+        cfg = dict(copy.deepcopy(PROJECT), key="NOPE")
+        self.refused(plan(ticket("a"), project="NOPE", epic="NOPE-1"),
+                     "project NOPE: no such project, or you cannot see it", cfg=cfg)
+
+    def test_the_configuration_of_another_project(self):
+        self.refused(plan(ticket("a"), project="OTHER"), "the plan is for OTHER, not DEMO")
+
+    def test_an_epic_that_does_not_exist(self):
+        self.refused(plan(ticket("a"), epic="DEMO-404"), "DEMO-404: no such ticket, or you cannot see it")
+
+    def test_an_epic_that_is_not_at_the_epic_level(self):
+        self.refused(plan(ticket("a"), epic="DEMO-5"), "DEMO-5 is not an epic")
+
+    def test_an_epic_of_another_project(self):
+        self.add_epic("OTHER-1")
+        self.refused(plan(ticket("a"), epic="OTHER-1"), "OTHER-1 is in OTHER, not DEMO")
+
+    def test_an_epic_in_the_done_category(self):
+        self.add_epic("DEMO-2", status="Done")
+        self.refused(plan(ticket("a"), epic="DEMO-2"), "DEMO-2 is in the done category")
+
+    def test_an_epic_whose_category_cannot_be_told(self):
+        self.add_epic("DEMO-2", status="Somewhere")
+        self.refused(plan(ticket("a"), epic="DEMO-2"),
+                     "DEMO-2: cannot tell whether it is finished; nothing is created under it")
+
+    def test_a_title_prefix_that_cannot_start_a_title(self):
+        for bad, reason in (("", '"titlePrefix" is empty'), ("   ", '"titlePrefix" is empty'),
+                            ("Shop\n", '"titlePrefix" must be one line of visible text'),
+                            ("Sh\u2028op", '"titlePrefix" must be one line of visible text'),
+                            ("Sh\u202eop", '"titlePrefix" must be one line of visible text'),
+                            ("S" * 41, '"titlePrefix" is longer than 40 characters'),
+                            ("Shop: Admin", '"titlePrefix" must not hold a colon; it is added for you'),
+                            (None, '"titlePrefix" must be a string'), (["Shop"], '"titlePrefix" must be a string')):
+            self.refused(plan(ticket("a"), titlePrefix=bad), reason)
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(len(self.jira.create_tickets(PROJECT, plan(ticket("a"), titlePrefix="S" * 40))), 1)
+
+    def test_a_project_or_epic_that_is_not_a_key_reaches_no_request(self):
+        for bad in (None, "demo", "../x", "DEMO\n", "DEMO OR 1=1", 3):
+            self.refused(plan(ticket("a"), project=bad), '"project" must be a Jira project key like ABC')
+        for bad in (None, "DEMO", "DEMO-1/transitions", "DEMO-1\n", "../DEMO-1", 3):
+            self.refused(plan(ticket("a"), epic=bad), '"epic" must be a ticket key like ABC-1')
+        self.assertEqual(self.fake.calls, [])
 
 
 class Move(unittest.TestCase):
@@ -515,13 +589,9 @@ class MalformedPlans(unittest.TestCase):
         for bad in ([], "plan", 3, None, [ticket("a")]):
             self.refused(bad, "plan must be a JSON object")
 
-    def test_module_must_be_a_string(self):
-        for bad in (["Demo-App"], {"a": 1}, 4):
-            self.refused({"module": bad, "tickets": [ticket("a")]}, "module must be a string")
-
     def test_tickets_must_be_a_list_of_objects(self):
         for bad in ("a", {"ref": "a"}, 3):
-            self.refused({"module": "Demo-App", "tickets": bad}, "tickets must be a list")
+            self.refused(plan() | {"tickets": bad}, "tickets must be a list")
         for bad in ("a", 3, None, ["a"]):
             self.refused(plan(bad), "must be an object")
 
@@ -589,7 +659,7 @@ class PinnedSprintName(unittest.TestCase):
     def test_a_failed_name_lookup_does_not_stop_a_pinned_sprint(self):
         self.fake.sprint_search_fails = True
         self.jira.create_tickets(PROJECT, plan(ticket("a"), sprint=9))
-        self.assertEqual(self.lines[0], "sprint: 9")
+        self.assertEqual(self.lines[1], "sprint: 9")
         self.assertEqual(self.fake.writes[0][2]["fields"]["customfield_1"], 9)
 
     def test_a_malformed_sprint_answer_does_not_stop_a_pinned_sprint(self):
@@ -599,12 +669,12 @@ class PinnedSprintName(unittest.TestCase):
             self.lines.clear()
             self.jira = Jira(self.fake.client(), out=self.lines.append)
             self.jira.create_tickets(PROJECT, plan(ticket("a"), sprint=7))
-            self.assertEqual(self.lines[0], "sprint: 7", sprints)
+            self.assertEqual(self.lines[1], "sprint: 7", sprints)
 
     def test_a_sprint_search_answering_something_else_than_an_object_does_not_stop_a_pinned_sprint(self):
         self.fake.intercept = nth("/search/jql", 0, (200, b"[]"))
         self.jira.create_tickets(PROJECT, plan(ticket("a"), sprint=7))
-        self.assertEqual(self.lines[0], "sprint: 7")
+        self.assertEqual(self.lines[1], "sprint: 7")
 
     def test_a_malformed_sprint_answer_for_the_active_sprint_is_an_error_not_a_guess(self):
         self.fake.sprints = ["garbage"]
@@ -626,7 +696,7 @@ class SprintLine(unittest.TestCase):
         for dry_run in (True, False):
             self.lines.clear()
             lines = self.run_plan(dry_run=dry_run)
-            self.assertEqual(lines[0], "sprint: Sprint 7 (7)")
+            self.assertEqual(lines[1], "sprint: Sprint 7 (7)")
 
     def test_the_sprint_line_comes_before_any_request_is_written(self):
         writes_when_printed = []
@@ -636,20 +706,20 @@ class SprintLine(unittest.TestCase):
         self.assertEqual(writes_when_printed, [("sprint: Sprint 7 (7)", 0)])
 
     def test_a_pinned_sprint_shows_the_name_when_it_is_the_active_one(self):
-        self.assertEqual(self.run_plan(sprint=7)[0], "sprint: Sprint 7 (7)")
+        self.assertEqual(self.run_plan(sprint=7)[1], "sprint: Sprint 7 (7)")
 
     def test_a_pinned_sprint_that_is_not_active_shows_the_id(self):
-        self.assertEqual(self.run_plan(sprint=9)[0], "sprint: 9")
+        self.assertEqual(self.run_plan(sprint=9)[1], "sprint: 9")
 
     def test_a_pinned_sprint_works_when_there_is_no_single_active_sprint(self):
         self.fake.sprints = []
-        self.assertEqual(self.run_plan(sprint=9)[0], "sprint: 9")
+        self.assertEqual(self.run_plan(sprint=9)[1], "sprint: 9")
 
     def test_none_is_said_when_the_plan_opts_out_or_the_project_has_no_sprints(self):
-        self.assertEqual(self.run_plan(sprint="none")[0], "sprint: none")
+        self.assertEqual(self.run_plan(sprint="none")[1], "sprint: none")
         self.lines.clear()
         cfg = dict(copy.deepcopy(PROJECT), sprintField=None)
-        self.assertEqual(self.run_plan(cfg)[0], "sprint: none")
+        self.assertEqual(self.run_plan(cfg)[1], "sprint: none")
 
     def test_a_refused_plan_prints_no_sprint_line(self):
         with self.assertRaises(Refused):

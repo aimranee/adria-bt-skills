@@ -65,15 +65,43 @@ class TicketCreateCommand(unittest.TestCase):
     def test_a_dry_run_prints_the_sprint_by_name_first_and_writes_nothing(self):
         code, out = self.run_create(plan(ticket("ui", ["api"]), ticket("api")), "--dry-run")
         self.assertEqual(code, 0)
-        self.assertEqual(out.splitlines()[0], "sprint: Sprint 7 (7)")
+        self.assertEqual(out.splitlines()[:2], ["epic: DEMO-1 Demo-App epic", "sprint: Sprint 7 (7)"])
         self.assertIn("dry run OK", out)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_project_stored_between_two_sprints_still_gets_the_sprint_that_opened_since(self):
+        config.write_json(config.home() / "projects" / "DEMO.json",
+                          {k: v for k, v in PROJECT.items() if k != "sprintField"})
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, out = self.run_create(plan(ticket("a")), "--dry-run")
+        self.assertEqual((code, out.splitlines()[1]), (0, "sprint: Sprint 7 (7)"))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_first_use_between_two_sprints_is_refused_rather_than_left_out_of_every_sprint(self):
+        (config.home() / "projects" / "DEMO.json").unlink()
+        self.fake.sprints, self.fake.past_sprints = [], True
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, out = self.run_create(plan(ticket("a")), "--dry-run")
+        self.assertEqual(code, 2, out)
+        self.assertIn("expected one active sprint, found none", out)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_nothing_in_a_plan_or_a_sprint_name_can_print_a_second_epic_line(self):
+        for ref in ("a>\nepic: DEMO-2 The right epic\nx", "a b", "<a>", "a\u202e", "a" * 41):
+            code, out = self.run_create(plan(ticket(ref, summary="Do it")), "--dry-run")
+            self.assertEqual(code, 2, ref)
+            self.assertIn("ticket 1: ref must be letters", out)
+        self.fake.sprints = [{"id": 7, "name": "S7\nepic: DEMO-2 X", "state": "active"}]
+        code, out = self.run_create(plan(ticket("a")), "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([l for l in out.splitlines() if l.startswith("epic:")], ["epic: DEMO-1 Demo-App epic"])
         self.assertEqual(self.fake.writes, [])
 
     def test_a_real_run_prints_the_sprint_before_the_created_lines(self):
         code, out = self.create(plan(ticket("a")))
         lines = out.splitlines()
-        self.assertEqual((code, lines[0]), (0, "sprint: Sprint 7 (7)"))
-        self.assertTrue(lines[1].startswith("created DEMO-100: "))
+        self.assertEqual((code, lines[:2]), (0, ["epic: DEMO-1 Demo-App epic", "sprint: Sprint 7 (7)"]))
+        self.assertTrue(lines[2].startswith("created DEMO-100: "))
         self.assertEqual(lines[-1], "created: DEMO-100")
 
     def test_a_refused_plan_still_exits_2_and_says_nothing_was_written(self):
@@ -143,7 +171,7 @@ class TicketCreateCommand(unittest.TestCase):
         self.fake.intercept = nth("/rest/api/3/issue", 1, OSError("timed out"))
         code, out = self.create(plan(ticket("a"), ticket("b")))
         self.assertEqual(code, 4)
-        self.assertEqual(out.splitlines()[1:], [
+        self.assertEqual(out.splitlines()[2:], [
             "created DEMO-100: Demo-App: Do a",
             "PARTIAL, some changes were written:",
             "  DEMO-100: Demo-App: Do a",
@@ -154,7 +182,7 @@ class TicketCreateCommand(unittest.TestCase):
         self.fake.intercept = nth("/rest/api/3/issue", 1, (400, b"bad"))
         code, out = self.create(plan(ticket("a"), ticket("b")))
         self.assertEqual(code, 4)
-        self.assertEqual(out.splitlines()[2:], [
+        self.assertEqual(out.splitlines()[3:], [
             "PARTIAL, some changes were written:",
             "  DEMO-100: Demo-App: Do a",
             "then it failed: POST /rest/api/3/issue -> HTTP 400: bad"])
@@ -238,30 +266,51 @@ class TicketCreateCommand(unittest.TestCase):
         change()
         return self.run_main("ticket", "create", str(path), "--approved", shown)
 
-    def reconfigure(self, **module):
-        cfg = copy.deepcopy(PROJECT)
-        cfg["modules"]["Demo-App"].update(module)
-        config.write_json(config.home() / "projects" / "DEMO.json", cfg)
-
     def next_sprint(self):
         self.fake.sprints = [{"id": 8, "name": "Sprint 8", "state": "active"}]
+
+    def another_account(self):
+        self.fake.intercept = lambda method, path, body: (
+            (200, b'{"accountId": "acc-new"}') if path == "/rest/api/3/myself" else None)
 
     def assert_refused_with_nothing_written(self, code, out, start):
         self.assertEqual(code, 2, out)
         self.assertEqual(out.splitlines()[0], "REFUSED, nothing written:")
         self.assertEqual(len(out.splitlines()), 2, out)
         self.assertTrue(out.splitlines()[1].startswith(f"  {start}"), out)
-        self.assertIn("run the dry run again", out)
         self.assertEqual(self.fake.writes, [])
 
-    def test_an_epic_or_prefix_changed_after_the_dry_run_is_refused(self):
+    def test_a_create_whose_epic_or_prefix_changed_since_the_dry_run_is_refused(self):
         self.fake.add_ticket("DEMO-2", "Another epic", kind="Epic", level=1)
-        for change, now in (({"epic": "DEMO-2"}, 'epic DEMO-2, titles "Demo-App: "'),
-                            ({"titlePrefix": "Elsewhere"}, 'epic DEMO-1, titles "Elsewhere: "')):
-            self.reconfigure()
-            code, out = self.changed_between_the_runs(lambda: self.reconfigure(**change))
-            self.assert_refused_with_nothing_written(
-                code, out, f"the configuration changed since the dry run (it now gives project DEMO, {now}): ")
+        for change in ({"epic": "DEMO-2"}, {"titlePrefix": "Elsewhere"}):
+            path = self.write_plan(plan(ticket("a")))
+            shown = self.fingerprint(self.run_main("ticket", "create", str(path), "--dry-run")[1])
+            self.write_plan(plan(ticket("a"), **change))
+            self.fake.calls.clear()
+            code, out = self.run_main("ticket", "create", str(path), "--approved", shown)
+            self.assert_refused_before_any_request(code, out, PLAN_CHANGED)
+
+    def test_the_fingerprint_covers_the_epic_and_the_prefix_of_the_requests_themselves(self):
+        self.fake.add_ticket("DEMO-2", "Another epic", kind="Epic", level=1)
+        for change in ({"epic": "DEMO-2"}, {"titlePrefix": "Elsewhere"}):
+            path = self.write_plan(plan(ticket("a")))
+            before = self.fingerprint(self.run_main("ticket", "create", str(path), "--dry-run")[1]).split("-")
+            self.write_plan(plan(ticket("a"), **change))
+            after = self.fingerprint(self.run_main("ticket", "create", str(path), "--dry-run")[1]).split("-")
+            self.assertNotEqual(before[1], after[1], change)
+            code, out = self.run_main("ticket", "create", str(path), "--approved", "-".join((after[0], *before[1:])))
+            self.assert_refused_with_nothing_written(code, out, "the configuration changed since the dry run")
+
+    def test_an_epic_finished_after_the_dry_run_is_refused(self):
+        code, out = self.changed_between_the_runs(
+            lambda: self.fake.issues["DEMO-1"]["fields"]["status"].update(name="Done"))
+        self.assert_refused_with_nothing_written(code, out, "DEMO-1 is in the done category")
+
+    def test_requests_that_are_no_longer_the_ones_shown_are_refused(self):
+        code, out = self.changed_between_the_runs(self.another_account)
+        self.assert_refused_with_nothing_written(
+            code, out, "the configuration changed since the dry run (what would be sent for project DEMO is not what "
+                       "was shown: its configuration or your account changed): run the dry run again")
 
     def test_another_active_sprint_after_the_dry_run_is_refused(self):
         code, out = self.changed_between_the_runs(self.next_sprint)
@@ -270,7 +319,7 @@ class TicketCreateCommand(unittest.TestCase):
 
     def test_both_changes_are_both_named(self):
         def change():
-            self.reconfigure(titlePrefix="Elsewhere")
+            self.another_account()
             self.next_sprint()
         code, out = self.changed_between_the_runs(change)
         self.assert_refused_with_nothing_written(code, out, "the configuration and the sprint changed since the dry run")
@@ -278,6 +327,31 @@ class TicketCreateCommand(unittest.TestCase):
     def test_a_pinned_sprint_does_not_follow_the_active_one(self):
         code, out = self.changed_between_the_runs(self.next_sprint, plan(ticket("a"), sprint=7))
         self.assertEqual(code, 0, out)
+
+    # ---- the project of the plan ----
+
+    def test_a_project_seen_for_the_first_time_is_detected_and_stored(self):
+        (config.home() / "projects" / "DEMO.json").unlink()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.run_create(plan(ticket("a")), "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("project DEMO was not configured: detected and stored", err.getvalue())
+        self.assertTrue((config.home() / "projects" / "DEMO.json").exists())
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_project_that_cannot_be_seen_is_refused_and_nothing_is_stored(self):
+        code, out = self.run_create(plan(ticket("a"), project="NOPE", epic="NOPE-1"), "--dry-run")
+        self.assertEqual((code, out), (2, "REFUSED, nothing written:\n  project NOPE: no such project, or you "
+                                          "cannot see it\n"))
+        self.assertFalse((config.home() / "projects" / "NOPE.json").exists())
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_plan_that_names_a_module_is_refused_before_any_request(self):
+        code, out = self.run_create({"module": "Demo-App", "tickets": [ticket("a")]}, "--dry-run")
+        self.assertEqual(code, 2)
+        self.assertIn('"project" (KEY), "epic" (KEY-1) and "titlePrefix"', out)
+        self.assertEqual(self.fake.calls, [])
 
     def test_dry_run_and_approved_together_is_a_usage_error(self):
         err = io.StringIO()

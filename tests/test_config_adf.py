@@ -46,23 +46,6 @@ class Remotes(unittest.TestCase):
     def test_a_port_is_not_mistaken_for_an_scp_path(self):
         self.assertEqual(config.normalize_remote("ssh://git@host:7999/acme/demo.git"), "host:7999/acme/demo")
 
-    def test_resolve_finds_the_module_for_one_or_several_repos(self):
-        projects = {"DEMO": PROJECT}
-        for found in (["bitbucket.org/acme/demo-backend"],
-                      ["bitbucket.org/acme/demo-backend", "bitbucket.org/acme/demo-frontend"]):
-            cfg, module = config.resolve(found, projects)
-            self.assertEqual((cfg["key"], module), ("DEMO", "Demo-App"))
-
-    def test_resolve_refuses_unknown_and_ambiguous_folders(self):
-        with self.assertRaises(config.ConfigError):
-            config.resolve(["github.com/x/y"], {"DEMO": PROJECT})
-        with self.assertRaises(config.ConfigError):
-            config.resolve([], {"DEMO": PROJECT})
-        other = json.loads(json.dumps(PROJECT))
-        other["key"] = "OTHER"
-        with self.assertRaises(config.ConfigError):
-            config.resolve(["bitbucket.org/acme/demo-backend"], {"DEMO": PROJECT, "OTHER": other})
-
 
 class UserFiles(unittest.TestCase):
     def setUp(self):
@@ -83,9 +66,14 @@ class UserFiles(unittest.TestCase):
         folder = Path(self.tmp.name) / "projects"
         folder.mkdir()
         (folder / "DEMO.json").write_text(json.dumps(PROJECT), encoding="utf-8")
-        self.assertEqual(config.project("DEMO")["modules"]["Demo-App"]["epic"], "DEMO-1")
+        self.assertEqual(config.project("DEMO")["stages"], PROJECT["stages"])
+        self.assertIsNone(config.project("NOPE"))
         with self.assertRaises(config.ConfigError):
-            config.project("NOPE")
+            config.project("../DEMO")
+        (folder / "COPY.json").write_text(json.dumps(PROJECT), encoding="utf-8")
+        with self.assertRaises(config.ConfigError):
+            config.project("COPY")
+        (folder / "COPY.json").unlink()
         broken = dict(PROJECT, stages={"todo": "To Do"}, ticketTypes=[])
         (folder / "BAD.json").write_text(json.dumps(broken), encoding="utf-8")
         with self.assertRaises(config.ConfigError) as ctx:

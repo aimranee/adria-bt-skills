@@ -1,14 +1,14 @@
 ---
 name: setup
-description: Configure adria-bt for a product folder (Jira token, profile, role, project, module, git conventions). Use when asked to set up adria-bt or configure this project, on first use in a new product folder, or when another adria-bt skill reports the folder is not configured.
+description: Configure adria-bt once for this machine (Jira token, profile, roles, ticket language and detail). Use when asked to set up adria-bt, to renew the Jira token or to change the ticket language or detail, or when another adria-bt skill reports that adria-bt is not configured.
 ---
 
-`adria setup` works out nearly everything on its own. This skill runs it, handles the token, and brings the user only what is left: explore, present what you found, confirm with the user, then write.
+`adria setup` works out the account, the teams, the roles and the reachable projects on its own. This skill runs it, handles the token, and shows the user a draft before anything is written. It is done once and serves every project: the project, the epic and the title prefix belong to a feature, and `/adria-bt:spec` asks for them.
 
 ## Calling the CLI
 
-- Run `adria <args>` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead.
-- Exit 0 is done. On any other exit, show the user the `error:` line (or the output when there is none) and stop: the same call gives the same result. Steps 1 and 2 name the only errors that lead somewhere else.
+- Run `adria <args>` from any folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead.
+- Exit 0 is done. On any other exit, show the user the `error:` line (or the output when there is none) and stop: the same call gives the same result. Step 1 names the only errors that lead somewhere else.
 
 ## Asking the user
 
@@ -24,18 +24,18 @@ Ask one question at a time, in the user's language, with the AskUserQuestion too
 
 If the tool is not available, ask in plain text with numbered options.
 
-The candidates the CLI prints are the options: recommend the first, with its note in brackets as the reason. No question ever asks for a token or another secret. Add a one-line explainer only when the choice genuinely branches. Speak in the user's terms, saying what a thing is for rather than what the report calls it: "your history does not show how branches are named", not "no candidate"; "your role: developer", not "manager: no".
+The email candidates the CLI prints are the options: recommend the first, with its note in brackets as the reason. No question ever asks for a token or another secret. Speak in the user's terms, saying what a thing is for rather than what the report calls it: "your role: developer", not "manager: no".
 
 ## 1. Explore
 
-Run `adria status`. When the folder is not configured yet, open with two lines on what comes: the Jira email and an API token if one is needed, a few questions, then a draft to approve, with no configuration written before that. If a token is needed, add that storing it puts one rule in their Claude Code settings, so that the agent's file-reading tool cannot open the token file.
+Run `adria status`. When adria-bt is not configured yet, open with two lines on what comes: the Jira email and an API token if one is needed, then a draft to approve, with no configuration written before that. If a token is needed, add that storing it puts one rule in their Claude Code settings, so that the agent's file-reading tool cannot open the token file.
 
 Then make sure the token works:
 
 - `jira credentials: missing`: get the token, below.
 - `jira credentials: stored for ...`: run `adria auth status`. `jira: OK, <name>` means the token works. On `Jira rejected the stored token (HTTP 401)`, get the token, below. Show any other error as it is and stop: a new token would not fix it.
 
-Then, on `status: ready`, the folder is already configured: go to step 2. On anything else, do the dry run, below, then step 2.
+Then go to step 2.
 
 ### The token
 
@@ -51,49 +51,46 @@ The token reaches the CLI only through the clipboard; the chat never carries it.
 
 If the user pastes a token into the chat or into an answer, leave it unused and call it only "the token you pasted". Say plainly why: it is now in this conversation's history, so it counts as exposed. Have them revoke it on the same page, then create and copy a new one. Ask as in 2, and continue at 3.
 
-### The dry run
+## 2. Show the draft
 
-Run `adria setup --dry-run` with every answer collected so far, each as `--set "key=value"`. The double quotes keep spaces and `{placeholders}` intact. Repeat every answer on every run: the CLI remembers a choice only once the project file validates. The output has `set:`, `kept:`, `warnings:` and `needs a choice:` sections. Labels such as `project <KEY>.stages.review`, `profile.roles.<KEY>` and `repos.<repo>.commit` name each value. It ends on `setup incomplete: N choice(s) left` or `setup complete`. While choices are left, missing project lines and a warning that nothing is saved are normal: leave them out of what you tell the user.
+**Already configured** (`status: ready` in step 1). When the user has already said what they want, take that path directly. Otherwise summarise in at most four lines: account, role, ticket language and detail, and that the token works. Then ask which path to take, the first recommended:
 
-## 2. Present findings and ask
+- **Keep it**: go to step 4.
+- **Change the ticket language or detail**: ask which value, unless they said, then carry on below with its `--set`.
+- **Read my account again**, for a new team, role or project: carry on below.
 
-**Already configured.** When the user has already said what they want, a redo or a change, take that path directly. Otherwise summarise in at most four lines: project and module, epic, role, that the token works, and that the rest can be shown on request (the `adria status` output). Then ask which path to take, naming the project and module. The three below are the options, the first recommended.
+**The dry run.** Run `adria setup --dry-run`, with each value the user chose as `--set language=fr|en|project` or `--set detail=full|light`. It prints `set:`, `kept:` and `warnings:` sections and ends on `setup complete`.
 
-- **Keep it**: go to step 5.
-- **Change one value**: ask which, unless they said, turn it into a `--set` (step 3), do the dry run, ask any choice it lists, then step 3.
-- **Go through all of it again**, which detects everything from scratch: tell the user in one line that nothing is written until they approve the draft, so stopping halfway keeps the old configuration. Then run `adria setup --fresh --dry-run` and carry on below as on a first setup. Keep `--fresh` on every run of this pass, the write in step 4 included, together with the `--set` list: without it, the write keeps the old values.
+Show the draft as a list, one value per item:
 
-**Not configured yet, or going through it again.** Summarise the first dry run in a few lines: what was detected, what is missing, and how many questions there are. Count the ticket language too when nothing shows it yet (below), and say "about" while the project is unknown, because it can settle or add some.
+- the account's name, and the role: once when it is the same in every project, else per project
+- the projects the token reaches, saying that any of them can be used from now on
+- the ticket language: French, English, or each project's own, which is the default
+- the ticket detail: `full` (what, acceptance criteria, blocker links; the default) or `light` (title and a two-line description)
+- "credentials protection on"; when it is under `set:` instead of `kept:`, show that line in full, because this write is what adds the rule
+- the warnings, only if there are any
 
-Then ask the choices. Each is printed as `<key>: <question>`, followed by one `--set` line per candidate, and a `<PLACEHOLDER>` line when any value is accepted. Ask the first one listed. Between questions, say only how many are left, counting down from that number, with the reason in a few words if it moves otherwise: what was detected waits for the draft. The first time an epic or a title prefix comes up, in a question or in the draft, say what a module is: one part of the project, with its own epic and title prefix, named after the prefix. With no candidate:
+When something was already configured, show each value that changes as old and new. Say the configuration is stored under `~/.claude/adria-bt/`, outside every repository.
 
-- Going through it again on the same project: recommend the current value, from the `adria status` output of step 1, with its result, and say it is the current one. A value the user called wrong is the exception: ask what it should be, even when the dry run detects it again.
-- A commit or branch convention: look at that repository's last ten subjects (`git -C "<folder>" log -10 --no-merges --format=%s`) or its branch names (`git -C "<folder>" branch -a`), offer two or three as the options, and ask which one shows the convention the team wants. With none to offer, ask the user to paste one real commit message or branch name from that repository. Derive the template from the answer, then ask whether to use it, with the template and its result in the question. They can also write the template: `{key}` is the ticket key, `{type}` the kind of work, such as feature or bugfix, `{sprint}` the sprint number, `{summary}` what the commit changes or, in a branch, the ticket's title. `{type}/{key}-{summary}` gives `feature/ABC-12-add-the-export-button`. A commit template needs `{key}`: when the message has no ticket key, ask where it goes.
-- An epic or a title prefix: say what is needed, with one example: the prefix `Shop` gives `Shop: Add the export button`.
+Then ask whether to write it, recommending it. The question names the account, the ticket language and the detail, and says that they can type another language or detail instead. A change becomes a `--set`: do the dry run again and come back here. The role comes from MyTime and has no `--set`. When they choose not to write it, say that the configuration is unchanged, and stop.
 
-In the last two, leave the mark out: conventions differ, and a quick pick of an invented default would store the wrong one. Use the project's own key in examples once it is known.
+**A value that is not here.** When the user asks to change one of these, show what it becomes, ask, then run the command, which takes `--dry-run` too:
 
-Add the answer to the running `--set` list and do the dry run again before the next question: an answer can settle or change the choices after it, `project` most of all. When that run rejects the answer with an `error:` that quotes it, drop that `--set`, show the error and ask that choice again. When the dry run ends on `setup complete` and the language is known, go straight to the draft.
+- What a project's statuses stand for: `adria project setup <KEY> --set "stage.<stage>=<status>"`, or `--fresh` to detect the project again. `adria project show <KEY>` gives the current values.
+- A repository's commit or branch convention: `adria repo set "<folder>" --commit "<template>"` or `--branch "<template>"`.
+- The project, the epic or the title prefix: nothing to store. `/adria-bt:spec` asks for them, feature by feature.
 
-**Ticket detail and language** have defaults. Detail is `profile.detail`. Language is the one on the `profile:` line of `adria status`, else `project <KEY>.language`. When the project lines show neither, it is one more choice, counted and asked like the others: French or English, recommending the one the user is writing in.
+## 3. Write
 
-## 3. Confirm and edit
+Only once approved, run `adria setup` with the same `--set` list. It ends on `setup complete`.
 
-Show the draft as a list, one value per item: project and module, epic, title prefix, stages, ticket language, ticket detail (`full`: what, acceptance criteria, blocker links; `light`: title and a two-line description), role, the commit and branch template of each repository, "credentials protection on", and the warnings only if there are any. Mark each value the user did not choose with where it comes from ("from your history"), since this is the first place they see it. On a redo, show each value that differs from what is stored as old and new: "now `{key}: {summary}` instead of `[{key}] {summary}`". When the protection is under `set:` instead of `kept:`, show that line in full: this write is what adds the rule. Say the configuration is stored under `~/.claude/adria-bt/`, outside every repository. Stages, ticket types, sprints and the project's language are shared by every folder of the Jira project. When one of them is under `set:` for a project that was already configured, say in one line that the change reaches those folders too.
-
-Then ask whether to write it, recommending it, with the project and module in the question, which also says every time that they can type any line to change instead, and names any change that reaches the project's other folders. When they choose not to write it, say that the configuration is unchanged, and stop. Turn a change into a `--set` (`project`, `epic`, `prefix`, `stage.<stage>`, `commit[:<repo>]`, `branch[:<repo>]`, `language=fr|en`, `detail=full|light`), do the dry run again, and come back here through any new choice. The role comes from MyTime and the module takes its name from the title prefix; neither has a `--set`.
-
-## 4. Write
-
-Only once approved, run `adria setup` with the same `--set` list, and `--fresh` when the dry runs had it. It ends on `setup complete`; a new choice sends you back to step 2.
-
-## 5. Done
+## 4. Done
 
 After a write, run `adria status` and end according to its `status:` line:
 
 - Kept as it is in step 2, so no write: say nothing changed.
-- `status: ready`: say setup is complete, that challenging an idea and creating Jira tickets now use this configuration, and that `/adria-bt:setup` can be run again at any time to change it.
-- `status: not ready`: say what is missing, from that line, and stop there. When a warning says MyTime or the groups could not be read, the user runs `/adria-bt:setup` again later to set the role.
+- `status: ready`: say setup is complete for every project on this machine, that the project and the epic are chosen in `/adria-bt:spec`, and that `/adria-bt:setup` can be run again at any time. When a warning says MyTime or the groups could not be read, add that running it again later brings the role up to date.
+- `status: not ready`: say what is missing, from that line, and stop there.
 
 In the first two cases, propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does, then a blank line and one `Recommended:` line (`Recommandation :` in French) naming one and the reason in a few words.
 

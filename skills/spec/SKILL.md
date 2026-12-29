@@ -1,10 +1,14 @@
 ---
 name: spec
-description: Turn the current conversation into a local spec in .scratch/<feature>/spec.md, by synthesis rather than interview.
+description: Turn the current conversation into a local spec in .scratch/<feature>/spec.md, by synthesis rather than interview, and choose the Jira epic its tickets go under.
 disable-model-invocation: true
 ---
 
 Take the conversation and what you know of the code, and write a spec. This is synthesis: write down what the conversation already settled. When it left open a decision the spec cannot do without, name that decision to the user and suggest `/adria-bt:challenge` rather than choosing for them.
+
+## Calling the CLI
+
+Run `adria <args>` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead. Only step 3 uses it, and it only reads.
 
 ## Asking the user
 
@@ -27,17 +31,37 @@ Explore the repositories to learn the current state of the code, if you have not
 
 Sketch the seams at which the feature will be tested. Prefer existing seams to new ones, and the highest seam possible. When new seams are needed, propose them at the highest point you can. The fewer seams across the codebase the better; the ideal number is one.
 
-Ask the user whether this matches what they expect, recommending it and saying in plain terms where the tests will call the feature. Apart from a file that already exists (step 3), it is the one question this skill asks.
+Ask the user whether this matches what they expect, recommending it and saying in plain terms where the tests will call the feature. The only other questions are where the tickets go (step 3) and what to do with a file that already exists (step 4).
 
-## 3. Write the spec
+## 3. Choose the epic
+
+The spec says where its tickets will go: a Jira project, an epic in it, and the title prefix that starts every ticket's title (`Shop` gives `Shop: Add the export button`).
+
+Run `adria epic list --json`. It gives the epics the user may mean, best first: `key`, `summary`, `project`, `mine` (the user's recent tickets under it), `here` (the tickets under it that this folder's commits name) and `prefixes` (each `text` with its number of `tickets`).
+
+**The epic.** Ask in one question which epic the feature goes under. The options are the best two, then "Decide later". Each names the epic's title and key and its project ("Online shop, DEMO-1, in project DEMO"), with its counts in the description. Recommend the first only when its `here` is above zero, and give that as the reason ("8 tickets in this folder's history are under it"). Otherwise leave the mark out: the user's other tickets do not say where this feature goes. The other answers:
+
+- **Another project, or an epic that is not listed**: run `adria epic list --project <KEY> --json`, the project being the one they named or the one in the epic's key, and ask again from that list, or take the epic they typed when it is there. `adria project list` gives the key of a project they call by its name.
+- **An epic that does not exist yet**: the user creates it in Jira, since adria never creates one, and gives you its key. Or they decide later.
+- **An empty list**: ask which project first, from `adria project list --json`, then list its epics as above.
+
+**The title prefix.** When the chosen epic's `prefixes` hold a single one, take it and tell the user which in one line. Otherwise ask: with several, offer them with their number of tickets, recommending one only when this feature plainly belongs to it; with none, propose a word or two from the epic's title, next to "Decide later". A prefix is one short line without a colon.
+
+Whatever is left for later is written `to choose`, and `/adria-bt:tickets` asks for it. When `adria` fails or is not configured, ask nothing here: write the spec with all three `to choose`, and say why in step 6.
+
+## 4. Write the spec
 
 The file is `.scratch/<feature>/spec.md` in the product folder: the working folder when it holds the product's repositories, or its parent when the working folder is one of several sibling repositories. `<feature>` is a short kebab-case name. When the file already exists, show its first lines and ask whether to replace it or use another name, which you propose.
 
-Write in the language of the conversation, with this template:
+Write in the language of the conversation, with this template. The three labels under the title, and `to choose`, stay in English as they are, because `/adria-bt:tickets` reads them:
 
 <spec-template>
 
 # <Feature name>
+
+- **Jira project**: <project key, or to choose>
+- **Epic**: <epic key and title, or to choose>
+- **Title prefix**: <prefix, or to choose>
 
 ## Problem Statement
 
@@ -91,7 +115,7 @@ What this spec does not cover.
 
 </spec-template>
 
-## 4. Keep it local
+## 5. Keep it local
 
 The spec stays on this machine: it is never committed, pushed or sent to Jira. Mention git to the user only when you changed something or they have something to do.
 
@@ -103,9 +127,9 @@ When the folder holding `.scratch` is itself a git repository (it has its own `.
 
 When that folder has no `.git` of its own, change no exclude file, even if a repository further up contains it.
 
-## 5. Next
+## 6. Next
 
-Give the user the spec's path, say that it stays on their machine, and name its open questions if it has any, one short line each, since the file holds the detail. Then propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does.
+Give the user the spec's path, say that it stays on their machine, and name its open questions if it has any, one short line each, since the file holds the detail. In one line, say where the tickets will go, or what is still `to choose`. When that is because `adria` failed, show its `error:` line, and when it is not configured, say that `/adria-bt:setup` comes before the tickets. Then propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does.
 
 - `/adria-bt:tickets` splits the spec into Jira tickets.
 - `/adria-bt:challenge` settles the open questions first. Offer it only when there are some, then leave a blank line and add one `Recommended:` line (`Recommandation :` in French) with the reason in a few words: this one when a question would change how the work is split, `/adria-bt:tickets` otherwise.

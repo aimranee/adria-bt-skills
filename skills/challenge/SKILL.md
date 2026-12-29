@@ -7,7 +7,7 @@ Interview the user relentlessly until you reach a shared understanding. Map it a
 
 ## Before the first round
 
-Run `adria context` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" context` instead. It names the project, the module and the module's repositories: that is where you look up facts, and those are the names to use, along with the words the code already uses. When it reports the folder is not ready, or the command fails, carry on without it: the challenge needs no Jira.
+Run `adria context` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" context` instead. It names the repositories of this folder: that is where you look up facts, and those are the names to use, along with the words the code already uses. When it names none, reports it is not ready or fails, carry on without it: the challenge needs no Jira.
 
 Ask in the language the user writes in, French or English.
 

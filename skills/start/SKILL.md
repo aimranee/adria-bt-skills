@@ -10,6 +10,8 @@ Take one ticket from the user's list to a branch ready to work on. You look thin
 
 Run `adria <args>` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead. Unless a step says otherwise, an exit other than 0 means: show the output and stop.
 
+When an `error:` lists `adria project setup <KEY> --set "stage.<stage>=<status>"` commands, the project's statuses do not say which one is that stage. Ask the user which status it is, saying in plain words what the stage means, with the listed statuses as the options, and that the answer is kept for this project. Run the command of the one they pick, in a single call with one `--set` per stage when several are listed, then run again what failed.
+
 ## Asking the user
 
 Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
@@ -26,16 +28,18 @@ If the tool is not available, ask in plain text with numbered options.
 
 ## 1. Read the context
 
-Run `adria context --json`. When `ready` is false, show the user each entry of `missing`, suggest `/adria-bt:setup`, and stop. The steps below use `project.key`, `project.stages`, `module.titlePrefix` and `repos`.
+Run `adria context --json`. When `ready` is false, show the user each entry of `missing`, suggest `/adria-bt:setup`, and stop. When `repos` is empty, ask the user to reopen Claude Code in the folder that holds the product's repositories, and stop.
+
+A ticket needs no spec to be started. Its project is the one in its key (`DEMO` for `DEMO-14`), and `adria project show <KEY> --json` gives that project's `stages`: the status each of `todo`, `doing`, `review` and `done` stands for there. Always read a ticket's stage with its own project's `stages`, blockers included.
 
 ## 2. Pick the ticket
 
 - **The user passed a key**: take it.
-- **No key**: run `adria ticket mine --project <project.key>`. Show the tickets whose status is `project.stages.todo`, those with this module's title prefix first, each with the `(blocked by <KEY>)` that ends its line, if any. Then ask which one to start, giving each option's key and title. When the user described the ticket in words, recommend the one whose title matches in meaning, even in the other language; when it is one already in `project.stages.doing`, say so, propose `/adria-bt:implement <KEY>`, and stop. Otherwise recommend one that is not blocked, and among those one that blocks another of the user's tickets. Give that as the reason ("it unblocks DEMO-14"); when nothing sets the tickets apart, take the first, as the most recently updated. A blocker in `project.stages.review` still blocks, since its code can change until it is done. None left to start: say so, show what is already under way, and stop. All of them blocked: say so with what each one waits for, and stop; the user can still name one.
+- **No key**: run `adria ticket mine`, which covers every project, and read the stages of each project it shows. Show the tickets in `todo`, each with the `(blocked by <KEY>)` that ends its line, if any. With several projects, group them by project and put first the one whose keys this folder's commits name (`git -C "<folder>" log -20 --format=%s`): recommend from that one, since the others may belong to a product in another folder. When a project's stages cannot be read, show its tickets with their status and go on. Then ask which one to start, giving each option's key and title. When the user described the ticket in words, recommend the one whose title matches in meaning, even in the other language; when it is one already in `doing`, say so, propose `/adria-bt:implement <KEY>`, and stop. Otherwise recommend one that is not blocked, and among those one that blocks another of the user's tickets. Give that as the reason ("it unblocks DEMO-14"); when nothing sets the tickets apart, take the first, as the most recently updated. A blocker in `review` still blocks, since its code can change until it is done. None left to start: say so, show what is already under way, and stop. All of them blocked: say so with what each one waits for, and stop; the user can still name one.
 
-Run `adria ticket get <KEY>` and state its title, unless it is already on screen. For each `blocked by:` line, run `adria ticket get` on that key. The blockers that have not reached `project.stages.done` are open: name them with their status, and ask one question.
+Run `adria ticket get <KEY>` and state its title, unless it is already on screen. For each `blocked by:` line, run `adria ticket get` on that key. The blockers that have not reached `done` are open: name them with their status, and ask one question.
 
-- **Another ticket can start**: ask which of the two to start, recommending that one, with both keys in the question. Take the blocker when it is the user's, in `project.stages.todo` and not blocked itself, else one from their list that is not blocked.
+- **Another ticket can start**: ask which of the two to start, recommending that one, with both keys in the question. Take the blocker when it is the user's, in `todo` and not blocked itself, else one from their list that is not blocked.
 - **None can**: ask whether to wait for the blocker or start anyway, recommending the wait.
 
 The reason to give is that the blocker's code is not final, and not in the base branch yet when it is in review. When the user keeps the ticket they chose, go on with it. When they wait, say that nothing was started, give `/adria-bt:start <KEY>` with the real key for when the blocker is done, and stop.
@@ -44,9 +48,9 @@ The reason to give is that the blocker's code is not final, and not in the base 
 
 Run `adria branch <KEY>`. It prints the ticket, then one `<repository>: <branch>` line for each repository.
 
-- A `warning:` line (the ticket is not the user's, or belongs to another module): ask whether to pick another ticket or go on with this one, recommending another, with the warning in the question.
-- A `missing:` line: a `{placeholder}` is still in the name. For the sprint, run `adria sprint active <project.key>`, which prints `<name> (<id>)`, then ask for the number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then run `adria branch` again with `--sprint <N>`. For the summary, propose a few words to put in its place.
-- `no branch template stored`: suggest `/adria-bt:setup`, and stop.
+- A `warning:` line (the ticket is not the user's): ask whether to pick another ticket or go on with this one, recommending another, with the warning in the question.
+- A `missing:` line: a `{placeholder}` is still in the name. For the sprint, run `adria sprint active` on the ticket's project, which prints `<name> (<id>)`, then ask for the number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then run `adria branch` again with `--sprint <N>`. For the summary, propose a few words to put in its place.
+- `no branch template` for a repository the work needs: its history does not show how branches are named. Look at the names it has (`git -C "<folder>" branch -a`) and ask which form the team wants, offering two or three as templates, each with the name it gives for this ticket. Leave the recommendation out, since conventions differ, and say in the question that the answer is kept for this repository. With none to offer, ask the user to paste one real branch name, derive the template and ask whether it is right. `{type}/{key}-{summary}` gives `feature/DEMO-12-add-the-export-button`; `{sprint}` is the sprint number. Store the answer with `adria repo set "<folder>" --branch "<template>"`, and run `adria branch` again.
 - The user wants another type word in the name: run it again with `--type <word>`.
 
 A ticket often touches only one of the repositories, and an unused branch is clutter for the whole team. Read the ticket, look at the code it concerns, and choose the ones the work needs. Your reason is one clause taken from the ticket ("it only changes the export file"), not a walk through the code you read. Ask nothing yet: the choice is part of the question in step 4.

@@ -1,20 +1,22 @@
-"""Where configuration lives and how a folder maps to a project module.
+"""Where configuration lives, and how a repository's remote is named.
 
 Repository (committed):  config/site.json            site-wide constants
 Per user (never committed), under ~/.claude/adria-bt/ or $ADRIA_BT_HOME:
     credentials.json     API tokens
-    projects/<KEY>.json  one Jira project: stages, ticket types, sprint field, modules
+    profile.json         who the user is, their roles, the reachable projects, language and detail
+    projects/<KEY>.json  one Jira project: stages, ticket types, sprint field, language
+    repos.json           the commit and branch templates a user stored, per repository
     state.json           the plugin version the last session saw
 """
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".claude-plugin" / "plugin.json"
 STAGES = ("todo", "doing", "review", "done")
+PROJECT_KEY_RE = re.compile(r"[A-Z][A-Z0-9]+")   # fullmatch: a key names a file and goes into URLs and JQL
 # A Bitbucket Cloud host, then the path. A port is digits followed by two path segments; in the scp form
 # `host:123/repo` the digits are a workspace.
 BITBUCKET_HOST_RE = re.compile(r"(?:(?:ssh|altssh)\.)?bitbucket\.org(?::\d+(?=/[^/]+/[^/]))?[:/]+(.+)", re.I)
@@ -88,20 +90,23 @@ def save_credentials(service, email, token):
 
 def validate_project(cfg, source="project config"):
     errors = []
-    if not re.fullmatch(r"[A-Z][A-Z0-9]+", str(cfg.get("key", ""))):
+    if not PROJECT_KEY_RE.fullmatch(str(cfg.get("key", ""))):
         errors.append("key must be a Jira project key")
     missing = [s for s in STAGES if not (cfg.get("stages") or {}).get(s)]
     if missing:
         errors.append(f"stages missing: {', '.join(missing)}")
     if not cfg.get("ticketTypes"):
         errors.append("ticketTypes must list at least one issue type")
-    for name, module in (cfg.get("modules") or {}).items():
-        for field in ("titlePrefix", "epic"):
-            if not module.get(field):
-                errors.append(f"module {name}: {field} missing")
     if errors:
         raise ConfigError(f"{source}: " + "; ".join(errors))
     return cfg
+
+
+def stored_project_keys():
+    """The keys of the projects that have a file, from the file names alone."""
+    folder = home() / "projects"
+    names = [p.stem for p in folder.glob("*.json")] if folder.exists() else []
+    return sorted(n for n in names if PROJECT_KEY_RE.fullmatch(n))
 
 
 def projects():
@@ -113,14 +118,24 @@ def projects():
     return found
 
 
+def project_path(key):
+    if not PROJECT_KEY_RE.fullmatch(key):
+        raise ConfigError(f"{key!r} is not a Jira project key")
+    return home() / "projects" / f"{key}.json"
+
+
 def project(key):
-    cfg = projects().get(key)
-    if cfg is None:
-        raise ConfigError(f"project {key} is not configured; run setup")
+    """The stored configuration of one project, None when it has none yet. Only its own file is read."""
+    path = project_path(key)
+    if not path.exists():
+        return None
+    cfg = validate_project(_load(path), str(path))
+    if cfg["key"] != key:
+        raise ConfigError(f"{path}: the key in it is {cfg['key']}, not {key}")
     return cfg
 
 
-# ---------- folder -> module ----------
+# ---------- repositories ----------
 
 def normalize_remote(url):
     """https://user@host/a/b.git, git@host:a/b.git and ssh://git@host/a/b all become host/a/b.
@@ -134,34 +149,3 @@ def normalize_remote(url):
     elif re.match(r"^[^/]+:[^/0-9]", url):
         url = url.replace(":", "/", 1)
     return re.sub(r"\.git$", "", url.rstrip("/")).lower()
-
-
-def _remote(path):
-    try:
-        r = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
-                           capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return normalize_remote(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
-
-
-def remotes(path):
-    """The folder's own remote, or its immediate sub-folders' remotes when it only groups repositories."""
-    path = Path(path)
-    own = _remote(path) if (path / ".git").exists() else None
-    if own:
-        return [own]
-    children = [c for c in sorted(path.iterdir()) if c.is_dir() and (c / ".git").exists()] if path.is_dir() else []
-    return [r for r in (_remote(c) for c in children) if r] or ([r] if (r := _remote(path)) else [])
-
-
-def resolve(found_remotes, all_projects):
-    """-> (project config, module name) for these remotes, or ConfigError."""
-    matches = {(cfg["key"], name)
-               for cfg in all_projects.values() for name, module in (cfg.get("modules") or {}).items()
-               for repo in module.get("repos", []) if normalize_remote(repo) in found_remotes}
-    if len(matches) != 1:
-        what = "no configured module" if not matches else f"several modules {sorted(matches)}"
-        raise ConfigError(f"{what} for {', '.join(found_remotes) or 'this folder (no git remote)'}; run setup")
-    key, name = next(iter(matches))
-    return all_projects[key], name

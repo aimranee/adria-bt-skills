@@ -8,7 +8,7 @@ My Claude Code skills for the teams of [Adria Business & Technology](https://adr
 
 Coding agents write code well. They are bad at everything a team has agreed around it: which epic a ticket goes under, how a branch is named in this repository, where Friday's hours go. They guess, and a wrong guess in Jira is someone else's cleanup.
 
-adria-bt skills learns those conventions once per product, then every skill follows them. Each skill is small and ends by proposing the next command. Nothing reaches Jira, git or MyTime without your yes.
+adria-bt skills learns those conventions from Jira and from each repository's history, then every skill follows them. Each skill is small and ends by proposing the next command. Nothing reaches Jira, git or MyTime without your yes.
 
 ## Installation (30-second setup)
 
@@ -39,12 +39,14 @@ claude plugin install adria-bt@aimranee
 
 ### 2. Run `/adria-bt:setup`
 
-Open Claude Code in the folder that holds your product's repositories and run it once. It will:
+Open Claude Code in any folder and run it once. It covers every project you work in. It will:
 
 - Ask which email you sign in to Jira with, recommending the one it found
 - Ask you to create an API token and copy it. It reads the clipboard, so the token never appears in the chat
-- Work out your project, module, epic, role and each repository's commit and branch conventions, from Jira, MyTime and your git history
-- Ask only what it could not work out, show you a draft, and write it once you approve. You pick an answer or type your own
+- Read which Jira projects your token reaches, and your teams and role from MyTime
+- Show you a draft, and write it once you approve. You pick an answer or type your own
+
+It does not ask which project or epic you work on, since that changes from one feature to the next: `/adria-bt:spec` asks it for each feature. Each repository's commit and branch conventions are read from its git history.
 
 <details>
 <summary>What that looks like</summary>
@@ -68,14 +70,12 @@ Create a token with the "Create API token" button and copy it. Is it copied? Do 
 
 Stored the Jira token for Aimrane Essakhi. Here is the draft, nothing is written yet:
 
-- Project and module: SHOP, module Storefront
-- Epic: SHOP-10
-- Title prefix: Storefront, so titles read "Storefront: <summary>"
-- Ticket language: English, full detail
-- shop-api commit template: {key}: {summary}          (from your history)
-- shop-api branch template: {type}/{key}-{summary}    (from your history)
+- Projects you can reach: SHOP, BILLING, PORTAL
+- Role: developer
+- Ticket language: each project's own
+- Ticket detail: full
 
-Write this configuration for SHOP, module Storefront? You can also type any line to change.
+Write this configuration? You can also type any line to change.
   1. Write the configuration (Recommended)
   2. Write nothing
   3. Type something else
@@ -107,7 +107,7 @@ The same example all the way: Aimrane wants accountants to export the month's in
 | You type | You get |
 |---|---|
 | `/adria-bt:challenge export the month's invoices as CSV` | Rounds of numbered questions, each with a recommended answer. `yes to all` accepts the round. |
-| `/adria-bt:spec` | `.scratch/invoice-csv-export/spec.md`, on your machine only. |
+| `/adria-bt:spec` | One question on where the work goes, answered with `SHOP-10 Storefront`, then `.scratch/invoice-csv-export/spec.md`, on your machine only. |
 | `/adria-bt:tickets` | The tickets as Jira will show them, a dry run, then after your yes:<br>`created SHOP-142: Storefront: Export invoices as CSV`<br>`created SHOP-143: Storefront: Add the Export button` |
 | `/adria-bt:start SHOP-142` | The branch `feature/SHOP-142-export-invoices-as-csv`, and the ticket moved to In Progress. |
 | `/adria-bt:implement` | The ticket built test-first, reviewed, and committed as<br>`SHOP-142: Add the CSV export endpoint` |
@@ -122,7 +122,7 @@ The ticket key is written once, by Jira. After that no one types it, and it is t
 
 **The Problem**. An agent with Jira access creates a ticket where it thinks best: the wrong epic, no title prefix, not in the sprint, assigned to nobody. Someone has to find it and fix it.
 
-**The Fix** is [`/adria-bt:tickets`](./skills/tickets/SKILL.md). It can only create a story or a bug under your module's epic, with the module's title prefix, in the active sprint, assigned to you. You approve the text you see, and Jira receives exactly that text.
+**The Fix** is [`/adria-bt:tickets`](./skills/tickets/SKILL.md). You choose the project and epic once per feature, in [`/adria-bt:spec`](./skills/spec/SKILL.md), from the epics your own tickets are in. The tool can then only create standard tickets such as a story or a bug, under that one open epic, with its title prefix, in the active sprint unless you choose otherwise, assigned to you. You approve the text you see, and Jira receives exactly that text.
 
 ### #2: The agent built something else
 
@@ -134,7 +134,7 @@ The ticket key is written once, by Jira. After that no one types it, and it is t
 
 **The Problem**. Every repository has its own way to name a branch and write a commit subject, and an agent imitates the last few commits, including the bad ones.
 
-**The Fix**. Setup stores each repository's convention. [`/adria-bt:start`](./skills/start/SKILL.md) and [`/adria-bt:implement`](./skills/implement/SKILL.md) get every name from it, and a hook warns when a commit message does not fit:
+**The Fix**. Each repository's convention is worked out from its whole recent history, or stored when you set it yourself. [`/adria-bt:start`](./skills/start/SKILL.md) and [`/adria-bt:implement`](./skills/implement/SKILL.md) get every name from it, and a hook warns when a commit message does not fit:
 
 ```text
 $ adria commit check --message "added the button"
@@ -173,7 +173,7 @@ These rules stop mistakes. They are not a security boundary: an agent with a she
 **User-invoked**
 
 - **[challenge-with-docs](./skills/challenge-with-docs/SKILL.md)**: The challenge, reading each repository's glossary and decision records first and writing them as it goes.
-- **[spec](./skills/spec/SKILL.md)**: Write the conversation up as a spec in `.scratch/<feature>/spec.md`.
+- **[spec](./skills/spec/SKILL.md)**: Choose the project and epic, and write the conversation up as a spec in `.scratch/<feature>/spec.md`.
 - **[tickets](./skills/tickets/SKILL.md)**: Split a spec or a conversation into Jira tickets and create them after you approve.
 - **[start](./skills/start/SKILL.md)**: Pick one of your tickets, create its branch in the repositories it touches, move it to in progress.
 - **[implement](./skills/implement/SKILL.md)**: Build the ticket on its branch, test-first, then review and commit it.
@@ -182,7 +182,7 @@ These rules stop mistakes. They are not a security boundary: an agent with a she
 
 **Model-invoked**
 
-- **[setup](./skills/setup/SKILL.md)**: Configure a product folder. Safe to run again, to change one value or redo all of it.
+- **[setup](./skills/setup/SKILL.md)**: Configure the pack once for every project: token, profile, ticket language and detail. Safe to run again.
 - **[ask-aimrane](./skills/ask-aimrane/SKILL.md)**: Ask which command fits where you are. The map of the pack.
 - **[challenge](./skills/challenge/SKILL.md)**: Put an idea, a plan or a spec through hard questions until nothing is left assumed.
 - **[tdd](./skills/tdd/SKILL.md)**: The red-green-refactor loop, one behaviour at a time.
@@ -197,9 +197,14 @@ The skills call these for you. They are useful on their own too.
 
 ```text
 adria status                              what is configured, and what is missing
-adria setup [--dry-run] [--fresh]         configure a folder; --fresh detects everything again
+adria setup [--dry-run]                   configure the pack, once for every project
 adria auth email | open jira | status     the Jira email, the token page, a check of the stored token
 adria auth set jira --from-clipboard --email you@company.com
+adria project list                        the Jira projects you can reach
+adria project show KEY                    a project's stages, ticket types and sprints
+adria project setup KEY [--fresh]         change them, or detect them again
+adria epic list [--project KEY]           the epics your tickets are in, with their title prefixes
+adria repo set --commit T --branch T      store a repository's conventions instead of reading its history
 adria ticket mine | get KEY
 adria ticket create PLAN.json --dry-run   then: --approved <fingerprint>
 adria ticket move KEY doing|review [--dry-run]
@@ -242,8 +247,8 @@ Everything personal is in `~/.claude/adria-bt/` on your machine. Nothing persona
 |---|---|
 | `credentials.json` | Your Jira email and API token. |
 | `profile.json` | Your account, role, language, ticket detail level and leave tickets. |
-| `projects/<KEY>.json` | One Jira project: its statuses, ticket types, sprint field and modules. |
-| `repos.json` | Each repository's commit and branch conventions. |
+| `projects/<KEY>.json` | One Jira project: its statuses, ticket types, sprint field and language, detected the first time you use the project. |
+| `repos.json` | The commit and branch conventions you set yourself. The others are read from git history. |
 
 Setup adds one rule to your Claude Code settings so the agent's file-reading tool cannot open the token file, and saves a backup of the settings file first.
 

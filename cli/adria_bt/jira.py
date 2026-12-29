@@ -8,6 +8,7 @@ import unicodedata
 from urllib.parse import quote
 
 from . import adf
+from .config import PROJECT_KEY_RE
 from .http import ApiError, UnusableAnswer
 
 KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+")  # always used with fullmatch: `$` would let a trailing newline through
@@ -17,9 +18,12 @@ ALLOWED_WRITES = (re.compile(r"/rest/api/3/issue"),
                   re.compile(r"/rest/api/3/issueLink"),
                   re.compile(r"/rest/api/3/issue/[A-Z][A-Z0-9]+-\d+/transitions"))  # matched with fullmatch
 EPIC_LEVEL = 1
+RECENT_TICKETS = 100   # how many of the user's latest tickets say where they are working
 MOVABLE_LEVELS = (0, -1)   # a standard ticket, a sub-task
 DONE_CATEGORY = "done"
 SUMMARY_MAX = 255
+REF_RE = re.compile(r"[\w.-]{1,40}")
+PREFIX_MAX = 40   # a title prefix: what stands before the colon of a ticket's title
 SPRINT_FIELD_SCHEMA = "com.pyxis.greenhopper.jira:gh-sprint"
 # control, format, line and paragraph separator: what can break, erase or reorder a printed line
 HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
@@ -60,6 +64,11 @@ def printable(text):
     return re.sub(" {2,}", " ", "".join(" " if unicodedata.category(c) in HIDDEN_CATEGORIES else c for c in text or ""))
 
 
+def project_of(key):
+    """The project a ticket key belongs to."""
+    return key.rsplit("-", 1)[0]
+
+
 def block_links(fields):
     """(blocks this one, the issue at the other end) for each Blocks link of an issue's fields."""
     for link in fields.get("issuelinks") or []:
@@ -74,7 +83,7 @@ def open_blockers(fields, projects):
     for blocking, other in block_links(fields):
         status = (other.get("fields") or {}).get("status") or {}
         name, category = status.get("name"), (status.get("statusCategory") or {}).get("key")
-        cfg = projects.get(other["key"].rsplit("-", 1)[0])
+        cfg = projects.get(project_of(other["key"]))
         if cfg:
             still_open = bool(name) and name.lower() != cfg["stages"]["done"].lower()
         else:
@@ -84,13 +93,36 @@ def open_blockers(fields, projects):
     return found
 
 
+def _prefix_problem(prefix):
+    """Why this cannot be a title prefix, None when it can."""
+    if not isinstance(prefix, str):
+        return '"titlePrefix" must be a string'
+    if any(unicodedata.category(c) in HIDDEN_CATEGORIES for c in prefix):
+        return '"titlePrefix" must be one line of visible text'
+    if not prefix.strip():
+        return '"titlePrefix" is empty'
+    if ":" in prefix:
+        return '"titlePrefix" must not hold a colon; it is added for you'
+    if len(prefix.strip()) > PREFIX_MAX:
+        return f'"titlePrefix" is longer than {PREFIX_MAX} characters'
+
+
 def check_plan_shape(plan):
-    """Refuse a plan that is not shaped like one, with every reason, before anything reads from it."""
+    """Refuse a plan that is not shaped like one, with every reason, before anything reads from it. The project and the
+    epic go into URLs, a search and a file name, so only keys get through."""
     if not isinstance(plan, dict):
         raise Refused("the plan must be a JSON object")
+    if "module" in plan:
+        raise Refused('the plan has "module", which no longer exists: name "project" (KEY), "epic" (KEY-1) and '
+                      '"titlePrefix" in its place')
     errors = []
-    if not isinstance(plan.get("module"), str):
-        errors.append("module must be a string")
+    project, epic = plan.get("project"), plan.get("epic")
+    if not (isinstance(project, str) and PROJECT_KEY_RE.fullmatch(project)):
+        errors.append('"project" must be a Jira project key like ABC')
+    if not (isinstance(epic, str) and KEY_RE.fullmatch(epic)):
+        errors.append('"epic" must be a ticket key like ABC-1')
+    if problem := _prefix_problem(plan.get("titlePrefix")):
+        errors.append(problem)
     tickets = plan.get("tickets")
     if tickets is not None and not isinstance(tickets, list):
         errors.append("tickets must be a list")
@@ -102,6 +134,8 @@ def check_plan_shape(plan):
         for field in ("ref", "type", "summary", "description"):
             if t.get(field) is not None and not isinstance(t[field], str):
                 errors.append(f"ticket {i}: {field} must be a string")
+        if isinstance(t.get("ref"), str) and t["ref"] and not REF_RE.fullmatch(t["ref"]):   # it is printed in the dry run
+            errors.append(f"ticket {i}: ref must be letters, digits, dots, hyphens and underscores, at most 40")
         blocked = t.get("blockedBy")
         if blocked is not None and not (isinstance(blocked, list) and all(isinstance(b, str) for b in blocked)):
             errors.append(f"ticket {i}: blockedBy must be a list of strings")
@@ -160,18 +194,30 @@ class Jira:
         types = self.client.request("GET", f"/rest/api/3/project/{project_key}").get("issueTypes", [])
         return {t["name"]: t.get("hierarchyLevel", 0) for t in types}
 
+    def visible_type_levels(self, project_key):
+        """issue_type_levels of a project tickets are about to be created in: Refused when the token cannot see it."""
+        try:
+            return self.issue_type_levels(project_key)
+        except ApiError as e:
+            if e.status in (403, 404):
+                raise Refused(f"project {project_key}: no such project, or you cannot see it") from None
+            raise
+
     # ---------- reads used by setup ----------
 
-    def project_keys(self):
-        """The keys of every project the account can see."""
-        found, start = set(), 0
+    def projects(self):
+        """[{key, name}] of every project the account can see, by key."""
+        found, start = {}, 0
         while True:
             page = self.client.request("GET", f"/rest/api/3/project/search?startAt={start}&maxResults=50")
             values = page.get("values", [])
-            found.update(v["key"] for v in values)
+            found.update({v["key"]: printable(v.get("name")).strip() or v["key"] for v in values})
             if page.get("isLast", True) or not values:
-                return found
+                return [{"key": k, "name": found[k]} for k in sorted(found)]
             start += len(values)
+
+    def project_keys(self):
+        return {p["key"] for p in self.projects()}
 
     def sprint_field_id(self):
         fields = self.client.request("GET", "/rest/api/3/field")
@@ -194,11 +240,13 @@ class Jira:
         return [g["name"] for g in (user.get("groups") or {}).get("items", [])]
 
     def uses_sprints(self, key, sprint_field):
-        """True when the project has open sprints right now."""
+        """True when the project has an open sprint, or had tickets in one lately: between two sprints it still works
+        in sprints, and a ticket created then must not silently stay out of them."""
         if not sprint_field:
             return False
         try:
-            return bool(self.search(f"project = {key} AND sprint in openSprints()", [sprint_field], 1))
+            return bool(self.search(f"project = {key} AND (sprint in openSprints() OR "
+                                    "(sprint is not EMPTY AND updated >= -90d))", [sprint_field], 1))
         except ApiError as e:
             if e.status == 400:  # the project has no sprint field in its JQL
                 return False
@@ -208,6 +256,11 @@ class Jira:
         who = "assignee = currentUser() AND " if mine else ""
         issues = self.search(f"project = {key} AND {who}summary is not EMPTY ORDER BY created DESC", ["summary"], limit)
         return [i["fields"]["summary"] for i in issues]
+
+    def my_tickets(self, fields, project=None, limit=RECENT_TICKETS):
+        """The user's tickets, the most recently updated first, finished ones included."""
+        scope = f"project = {project} AND " if project else ""
+        return self.search(f"{scope}assignee = currentUser() ORDER BY updated DESC", fields, limit)
 
     def open_epics(self, key, limit=15):
         """[(key, summary)] of the project's epics that are not done."""
@@ -219,20 +272,20 @@ class Jira:
                              "ORDER BY created DESC", ["summary"], limit)
         return [(i["key"], i["fields"]["summary"]) for i in issues]
 
-    def tickets(self, keys):
+    def tickets(self, keys, fields=TICKET_FIELDS):
         """[{key, fields}] for the keys that exist. A key list is one search per 50 keys; Jira fails the whole
         search when one key does not exist, so that batch is read key by key and the missing ones skipped."""
         found = []
         for i in range(0, len(keys), KEYS_PER_SEARCH):
             batch = keys[i:i + KEYS_PER_SEARCH]
             try:
-                found.extend(self.search(f'key in ({", ".join(batch)})', TICKET_FIELDS, len(batch)))
+                found.extend(self.search(f'key in ({", ".join(batch)})', fields, len(batch)))
             except ApiError as e:
                 if e.status != 400:
                     raise
                 for key in batch:
                     try:
-                        found.append({"key": key, **self.issue(key, ",".join(TICKET_FIELDS))})
+                        found.append({"key": key, **self.issue(key, ",".join(fields))})
                     except ApiError as one:
                         if one.status not in (400, 404):
                             raise
@@ -261,8 +314,20 @@ class Jira:
 
     # ---------- create ----------
 
+    def _epic(self, key):
+        """-> (its key now, its fields) for the epic a plan names; Refused when there is none to read. Jira still answers
+        to the former key of an issue that changed project, and the user approves the key they are shown."""
+        try:
+            found = self.issue(key, "summary,status,issuetype,project")
+            return found["key"], found["fields"]
+        except ApiError as e:
+            if e.status in (403, 404):
+                raise Refused(f"{key}: no such ticket, or you cannot see it") from None
+            raise
+
     def create_tickets(self, cfg, plan, approve=None):
-        """Create the plan's tickets under the module's epic, then their Blocks links.
+        """Create the plan's tickets under its epic, with its title prefix, then their Blocks links. `cfg` is the
+        configuration of the plan's project.
         -> [(ref, key)] in creation order. Raises Refused before any write when a rule is broken, and Partial when
         a failure comes after a write was sent.
 
@@ -270,18 +335,17 @@ class Jira:
         be sent and may raise Refused: `requests` is every body as it goes, except that the sprint's value reads
         "<sprint>" and, in a link, a ticket not created yet is "<its ref>"; `sprint` is the id or None."""
         check_plan_shape(plan)
+        if plan["project"] != cfg["key"]:
+            raise Refused(f'the plan is for {plan["project"]}, not {cfg["key"]}')
         errors = []
-        module = (cfg.get("modules") or {}).get(plan.get("module"))
-        if module is None:
-            raise Refused(f'module {plan.get("module")!r} is not configured in {cfg["key"]}')
-        prefix, tickets = module["titlePrefix"], plan.get("tickets") or []
+        epic_key, prefix, tickets = plan["epic"], plan["titlePrefix"].strip(), plan.get("tickets") or []
         if not tickets:
             raise Refused("the plan has no tickets")
 
         refs = [t.get("ref") for t in tickets]
         if len(set(refs)) != len(refs) or not all(refs):
             errors.append("every ticket needs a unique ref")
-        levels = self.issue_type_levels(cfg["key"])
+        levels = self.visible_type_levels(cfg["key"])
         for t in tickets:
             where, kind, summary = f'ticket {t.get("ref")}', t.get("type"), (t.get("summary") or "").strip()
             if kind not in cfg["ticketTypes"]:
@@ -292,6 +356,9 @@ class Jira:
                 errors.append(f"{where}: summary is empty")
             elif re.match(re.escape(prefix) + r"(?![^\W_])", summary, re.IGNORECASE):  # not "Demo-Apps ..."
                 errors.append(f"{where}: summary must not repeat the prefix {prefix!r}; it is added for you")
+            elif any(unicodedata.category(c) in HIDDEN_CATEGORIES for c in summary):
+                # a second line could pass for the `epic:` line the user approves
+                errors.append(f"{where}: summary must be one line of visible text")
             elif len(f"{prefix}: {summary}") > SUMMARY_MAX:
                 errors.append(f"{where}: title is longer than {SUMMARY_MAX} characters")
             if not (t.get("description") or "").strip():
@@ -305,9 +372,16 @@ class Jira:
             raise Refused(errors)
 
         order = self._dependency_order(tickets)
-        epic = self.issue(module["epic"], "issuetype,project")["fields"]
-        if epic["issuetype"].get("hierarchyLevel") != EPIC_LEVEL or epic["project"]["key"] != cfg["key"]:
-            errors.append(f'{module["epic"]} is not an epic of {cfg["key"]}')
+        epic_key, epic = self._epic(epic_key)
+        if epic["issuetype"].get("hierarchyLevel") != EPIC_LEVEL:
+            errors.append(f"{epic_key} is not an epic")
+        if epic["project"]["key"] != cfg["key"]:
+            errors.append(f'{epic_key} is in {epic["project"]["key"]}, not {cfg["key"]}')
+        category = ((epic.get("status") or {}).get("statusCategory") or {}).get("key")
+        if category is None:
+            errors.append(f"{epic_key}: cannot tell whether it is finished; nothing is created under it")
+        elif category == DONE_CATEGORY:
+            errors.append(f"{epic_key} is in the done category")
         for key in sorted({b for t in tickets for b in t.get("blockedBy") or [] if b not in refs}):
             if self.issue(key, "issuetype")["fields"]["issuetype"].get("hierarchyLevel") == EPIC_LEVEL:
                 errors.append(f"blocker {key} is an epic")
@@ -327,7 +401,7 @@ class Jira:
                 sprint_name = self._active_sprints(cfg).get(sprint)
             except Exception:
                 pass
-        bodies = [self._issue_body(cfg, module, prefix, t, sprint) for t in order]
+        bodies = [self._issue_body(cfg, epic_key, prefix, t, sprint) for t in order]
         if approve:
             field = cfg.get("sprintField")
             requests = [[t["ref"], {k: "<sprint>" if k == field else v for k, v in body["fields"].items()}]
@@ -335,8 +409,9 @@ class Jira:
             unmade = {t["ref"]: f'<{t["ref"]}>' for t in order}
             requests += [self._link_body(blocker, ref, unmade) for blocker, ref in self._links(order)]
             approve(requests, sprint, sprint_name)
+        self.out(f'epic: {epic_key} {printable(epic.get("summary"))}')
         self.out("sprint: none" if sprint is None else
-                 f"sprint: {sprint_name} ({sprint})" if sprint_name else f"sprint: {sprint}")
+                 f"sprint: {printable(sprint_name)} ({sprint})" if sprint_name else f"sprint: {sprint}")
 
         created, keys, written = [], {}, []
         try:
@@ -347,11 +422,11 @@ class Jira:
             raise
         return created
 
-    def _issue_body(self, cfg, module, prefix, ticket, sprint):
+    def _issue_body(self, cfg, epic_key, prefix, ticket, sprint):
         fields = {"project": {"key": cfg["key"]}, "issuetype": {"name": ticket["type"]},
                   "summary": f'{prefix}: {ticket["summary"].strip()}',
                   "description": adf.from_markdown(ticket["description"]),
-                  "parent": {"key": module["epic"]},
+                  "parent": {"key": epic_key},
                   "assignee": {"accountId": self.me()["accountId"]}}
         if sprint is not None:
             fields[cfg["sprintField"]] = sprint
@@ -418,12 +493,16 @@ class Jira:
 
     # ---------- move ----------
 
-    def move(self, cfg, key, stage):
-        """Move one of the user's own tickets to the doing or review stage. -> the new status name, or None when it is
-        already there: it says so and sends nothing."""
+    @staticmethod
+    def check_movable(stage):
         if stage not in MOVABLE_STAGES:
             raise Refused(f"only {' and '.join(MOVABLE_STAGES)} are allowed; "
                           f"{stage!r} stays with the user or the team lead")
+
+    def move(self, cfg, key, stage):
+        """Move one of the user's own tickets to the doing or review stage. -> the new status name, or None when it is
+        already there: it says so and sends nothing."""
+        self.check_movable(stage)
         target = cfg["stages"][stage]
         f = self.issue(key, "status,issuetype,assignee,project")["fields"]
         errors = []

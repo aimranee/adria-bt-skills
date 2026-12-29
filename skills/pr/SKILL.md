@@ -10,6 +10,8 @@ Take a committed branch to an open pull request. You write and push; the user op
 
 Run `adria <args>` from the product folder. If `adria` is not found, run `python "${CLAUDE_PLUGIN_ROOT}/cli/adria.py" <args>` instead. Unless a step says otherwise, an exit other than 0 means: show the output and stop.
 
+When an `error:` lists `adria project setup <KEY> --set "stage.<stage>=<status>"` commands, the project's statuses do not say which one is that stage. Ask the user which status it is, saying in plain words what the stage means, with the listed statuses as the options, and that the answer is kept for this project. Run the command of the one they pick, in a single call with one `--set` per stage when several are listed, then run again what failed.
+
 ## Asking the user
 
 Ask one question at a time, in the user's language, with the AskUserQuestion tool. Look the answer up first, then offer what you found:
@@ -26,14 +28,14 @@ If the tool is not available, ask in plain text with numbered options.
 
 ## 1. See what is ready
 
-Run `adria context --json`. When `ready` is false, show the user each entry of `missing`, suggest `/adria-bt:setup`, and stop.
+Run `adria context --json`. When `ready` is false, show the user each entry of `missing`, suggest `/adria-bt:setup`, and stop. When `repos` is empty, ask the user to reopen Claude Code in the folder that holds the product's repositories, and stop.
 
 Run `git -C "<folder>" fetch origin` in each repository (the product folder itself or its immediate sub-folders), then `adria pr link`, with `--ticket <KEY>` when the user passed a key and `--base <name>` when they named a destination. When that is refused because one repository's `origin` has no such branch, run it with the folder of each repository instead, and settle that one on its own. For each work branch it prints `<repository>: <branch> -> <base>`, then the `ticket:`, `title:`, `open:` and `pushed:` lines. On `nothing to open`, say so, propose `/adria-bt:start`, and stop. When it lacks something, get it and run it again with every option so far:
 
-- `ticket: no <project.key> key in the branch name`: ask which ticket this is, offering those from `adria ticket mine --project <project.key>` whose status is `project.stages.doing`. Recommend the one the branch's commits name, else the first, as the most recently updated. Then `--ticket <KEY>`.
-- A `missing:` line for the sprint: run `adria sprint active <project.key>`, which prints `<name> (<id>)`, then ask for the number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then `--sprint <N>`.
+- A `ticket:` line saying the branch name has no key: run `adria ticket mine`, and `adria project show <KEY> --json` for each project it shows. Ask which ticket this is, offering those whose status is `stages.doing` of their own project. Recommend the one the branch's commits name, else the first, as the most recently updated. Then `--ticket <KEY>`.
+- A `missing:` line for the sprint: run `adria sprint active` on the ticket's project, which prints `<name> (<id>)`, then ask for the number, recommending the one that ends the name, never the id, and saying the ticket itself is not in that sprint. When the command is refused or the name ends in no number, ask without a recommendation. Then `--sprint <N>`.
 - `no base branch is found`: ask which branch the work goes into, offering those the line says fit equally, else the shared branches from `adria base --all "<folder>"`, and recommending one only when its name makes it plain. With none to offer, ask for the name. First settle whether the branch is this ticket's own, then check and record the answer, both as below.
-- `no commit template stored`: suggest `/adria-bt:setup`, and stop.
+- `no commit template`: the title follows the repository's commit convention, and its history does not show one. Read its last ten subjects (`git -C "<folder>" log -10 --no-merges --format=%s`) and ask which form the team wants, offering two or three as templates, each with the title it gives here. Leave the recommendation out, since conventions differ, and say in the question that the answer is kept for this repository. With none to offer, ask the user to paste one real commit message, derive the template and ask whether it is right. A template needs `{key}`, and can hold `{type}`, `{sprint}` and `{summary}`: `[{key}] {summary}`. Store the answer with `adria repo set "<folder>" --commit "<template>"`.
 
 `<base>` is the pull request's destination: name it wherever steps 3 and 4 ask for it. One that is neither `develop` nor the repository's default branch gets a sentence of its own, so that it is noticed: "This one goes into `acme/develop`, not `develop`." When the user wants another, run `adria pr link "<folder>"` again for that repository with `--base <name>`, and redo what follows. It is refused when `origin` has no such branch: say so and ask again.
 
@@ -41,7 +43,7 @@ A branch name, typed or checked out, that holds anything but letters, digits and
 
 One run is about one ticket. When the branches carry different keys, ask which one. `--ticket` puts its key on every repository, so leave out any whose branch or commits name another ticket. In each one left, in this order:
 
-- `adria base` marks the branch `(unclear)`, or its name carries a key of another project, and the base is not `recorded`: ask whether it is this ticket's own branch or a shared one, before anything is recorded for it. Leave a shared one out.
+- `adria base` marks the branch `(unclear)`, or its name carries a key of another project than the ticket's, and the base is not `recorded`: ask whether it is this ticket's own branch or a shared one, before anything is recorded for it. Leave a shared one out.
 - `git status --porcelain`. Uncommitted changes to tracked files, or new files that belong to the ticket: list them, propose `/adria-bt:implement <KEY>` to commit them, and stop. Mention any other new file in one line and go on.
 - A `base: to confirm, could also be ...` line: ask "Does `<branch>` go back into `develop`? That is a guess from its history." The options are the base given and the best one or two of the others. Recommend the base given only when nothing contradicts it, such as a ticket that names another client: read `adria ticket get <KEY>` first. Check a typed answer with `git -C "<folder>" show-ref --verify --quiet "refs/remotes/origin/<name>"`, and ask again when it is not there. Record the answer with `git -C "<folder>" config "branch.<branch>.adriabase" <base>`, say in a few words that it will not be asked again, and run `adria pr link` again.
 - `git log --oneline origin/<base>..HEAD`. Empty means there is nothing to review: leave that repository out.
@@ -52,7 +54,7 @@ Tell the user in one line which of the product's repositories are left out and w
 
 Read `adria ticket get <KEY>` and, in each repository, `git diff origin/<base>...HEAD`. Run the tests that cover the change and keep their output. If they fail, show the failure, propose `/adria-bt:implement <KEY>`, and stop.
 
-Write one description per repository, in `ticket.language`, with this template:
+Write one description per repository, in `ticket.language`, else the `language` that `adria project show <KEY> --json` gives for the ticket's project, else the language the user writes in, with this template:
 
 ```markdown
 ## Summary

@@ -1,4 +1,7 @@
 """The code-flow reads (branch, commit, pr) through main(): names, messages and links from the stored conventions."""
+import contextlib
+import copy
+import io
 import json
 import unittest
 from unittest import mock
@@ -7,21 +10,20 @@ from adria_bt import commands, config, flow, setup as S
 from adria_bt.jira import Jira
 
 from .fake_git import BACKEND, FRONTEND, FakeGit, backend, frontend
+from .fake_jira import PROJECT
 from .test_commands_setup import TOKEN, CommandCase
 
 
 class FlowCase(CommandCase):
-    """A folder configured by setup: backend `{key}: {summary}`, frontend `({key}) Demo-App : {summary}`,
-    both with branches `{type}/{key}-{summary}`."""
+    """A configured machine and project, nothing stored for the repositories: their history gives backend
+    `{key}: {summary}`, frontend `({key}) Demo-App : {summary}`, both with branches `{type}/{key}-{summary}`."""
 
     def setUp(self):
         super().setUp()
         config.save_credentials("jira", "me@test", TOKEN)
-        code, out = self.run_main("setup", ".")
+        code, out = self.run_main("setup")
         self.assertEqual(code, 0, out)
-        patcher = mock.patch.object(commands, "_jira", lambda dry_run=False: Jira(self.fake.client(), dry_run=dry_run))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        config.write_json(self.home / "projects" / "DEMO.json", copy.deepcopy(PROJECT))
         self.fake.calls.clear()
 
     def ticket(self, key="DEMO-12", summary="Demo-App: Add the export button", **fields):
@@ -29,8 +31,8 @@ class FlowCase(CommandCase):
 
     def templates(self, remote=BACKEND, **changes):
         path = self.home / "repos.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data[remote].update(changes)
+        data = config.read_json(path)
+        data.setdefault(remote, {}).update(changes)
         path.write_text(json.dumps(data), encoding="utf-8")
 
     def lines(self, *argv):
@@ -118,26 +120,45 @@ class Branch(FlowCase):
             name = self.lines("branch", "DEMO-12", "--sprint", "4")[1].split(": ", 1)[1]
             self.assertEqual(S.branch_template(name, keys), template, name)
 
-    def test_someone_elses_ticket_or_another_module_warns_first_and_still_prints(self):
-        self.ticket(assignee={"accountId": "acc-other"})
+    def test_someone_elses_ticket_warns_first_and_still_prints(self):
+        self.ticket(assignee={"accountId": "acc-other"}, parent="DEMO-5")
         lines = self.lines("branch", "DEMO-12")
         self.assertEqual(lines[0], "warning: DEMO-12 is not assigned to you")
         self.assertIn("  demo-backend: feature/DEMO-12-add-the-export-button", lines)
-        self.ticket(assignee=None, parent="DEMO-5")
-        self.assertEqual(self.lines("branch", "DEMO-12")[0],
-                         "warning: DEMO-12 is not assigned to you and is not in module Demo-App (epic DEMO-1)")
+
+    def without_a_branch_in_the_history(self):
+        self.git = FakeGit(backend(), frontend(branches=["develop"]))
 
     def test_a_repository_without_a_branch_template_says_so(self):
         self.ticket()
-        self.templates(remote=FRONTEND, branch=None)
+        self.without_a_branch_in_the_history()
         self.assertEqual(self.lines("branch", "DEMO-12")[2],
-                         "  demo-frontend: no branch template stored; run: adria setup")
+                         "  demo-frontend: no branch template stored or found in the history; run: "
+                         "adria repo set --repo demo-frontend --branch TEMPLATE")
 
-    def test_an_unconfigured_folder_is_the_usual_error_and_reads_nothing(self):
-        self.git = FakeGit(S.Repo(backend().path, "bitbucket.org/acme/other", [], []))
-        code, out = self.run_main("branch", "DEMO-12")
-        self.assertEqual(code, 3)
-        self.assertEqual(out, "error: no configured module for bitbucket.org/acme/other; run setup\n")
+    def test_a_stored_template_wins_over_the_history(self):
+        self.ticket()
+        self.templates(branch="{key}/{summary}")
+        self.assertEqual(self.lines("branch", "DEMO-12")[1:], [
+            "  demo-backend: DEMO-12/add-the-export-button",
+            "  demo-frontend: feature/DEMO-12-add-the-export-button"])
+
+    def test_the_tickets_key_names_the_project_which_is_detected_at_first_use(self):
+        self.fake.add_ticket("OTHER-7", "Admin: Export it", project="OTHER")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            lines = self.lines("branch", "OTHER-7")
+        self.assertIn("  demo-backend: feature/OTHER-7-export-it", lines, "the title's own prefix is stripped")
+        self.assertIn("project OTHER was not configured: detected and stored", err.getvalue())
+        self.assertTrue((self.home / "projects" / "OTHER.json").exists())
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_folder_without_a_repository_that_has_an_origin_is_an_error_and_reads_nothing(self):
+        for repos in ([], [S.Repo(backend().path, None, [], [])]):
+            self.git = FakeGit(*repos)
+            code, out = self.run_main("branch", "DEMO-12")
+            self.assertEqual((code, out), (3, "error: .: no git repository with an origin remote here or in its "
+                                              "sub-folders\n"))
         self.assertEqual(self.fake.calls, [])
 
 
@@ -147,6 +168,9 @@ class CommitMessage(FlowCase):
             "demo-backend: DEMO-12: Add the Export {key} button.",
             "demo-frontend: (DEMO-12) Demo-App : Add the Export {key} button."])
         self.assertEqual(self.fake.calls, [], "neither template needs the ticket")
+        (self.home / "projects" / "DEMO.json").unlink()
+        self.lines("commit", "message", "DEMO-12", "--summary", "Fix it")
+        self.assertEqual(self.fake.calls, [], "nor the project")
 
     def test_the_ticket_is_read_once_only_when_a_template_needs_type_or_sprint(self):
         self.templates(commit="({type}/Demo-App: sprint{sprint}/{key}): {summary}")
@@ -169,9 +193,10 @@ class CommitMessage(FlowCase):
         self.assertIn("pass --sprint N", lines[-1])
 
     def test_a_repository_without_a_commit_template_says_so(self):
-        self.templates(remote=FRONTEND, commit=None)
+        self.git = FakeGit(backend(), frontend(subjects=["wip"]))
         self.assertEqual(self.lines("commit", "message", "DEMO-12", "--summary", "Fix it")[1],
-                         "demo-frontend: no commit template stored; run: adria setup")
+                         "demo-frontend: no commit template stored or found in the history; run: "
+                         "adria repo set --repo demo-frontend --commit TEMPLATE")
 
     def test_an_empty_or_two_line_summary_is_a_usage_error(self):
         for text in ("  ", "one\ntwo"):
@@ -204,8 +229,10 @@ class CommitCheck(FlowCase):
         self.assertIn("warning: the subject has no ticket key", lines)
         self.assertEqual(len(lines), 2)
 
-    def test_a_key_of_another_project(self):
-        self.assertEqual(self.check("OTHER-5: Add it"), ["warning: OTHER-5 is not a DEMO ticket"])
+    def test_a_key_of_a_project_that_cannot_be_seen(self):
+        self.git.on["demo-backend"] = "develop"
+        self.assertEqual(self.check("NOPE-5: Add it"), ["warning: NOPE-5 is not a ticket of a project you can see"])
+        self.assertEqual(self.check("OTHER-5: Add it"), ["ok"], "any reachable project")
 
     def test_a_key_that_differs_from_the_branch(self):
         self.assertEqual(self.check("DEMO-9: Add it"), [
@@ -227,10 +254,11 @@ class CommitCheck(FlowCase):
         self.assertIn('for example "(feature/Demo-App: sprint1/DEMO-12): Say what changed"',
                       self.check("(bugfix/Demo-App: sprint/DEMO-12): Fix it")[0])
 
-    def test_no_stored_template_is_said(self):
-        self.templates(commit=None)
+    def test_no_template_at_all_is_said(self):
+        self.git = FakeGit(backend(subjects=["wip"]))
         self.assertEqual(self.check("whatever"), [
-            "warning: no commit template is stored for demo-backend, so the message is not checked; run: adria setup"])
+            "warning: no commit template is stored for demo-backend or found in its history, so the message is not "
+            "checked; run: adria repo set --repo demo-backend --commit TEMPLATE"])
 
     def test_a_folder_with_several_repositories_asks_for_one(self):
         self.git = FakeGit(backend(), frontend())
@@ -238,6 +266,68 @@ class CommitCheck(FlowCase):
         self.assertEqual(code, 3)
         self.assertEqual(out, "error: . holds several repositories (demo-backend, demo-frontend); "
                               "give the folder of one\n")
+
+
+class RepoSetRefusals(CommandCase):
+    def test_hidden_text_and_an_endless_template_are_refused(self):
+        self.git = FakeGit(backend())
+        for template in ("\x1b[2J{key}: {summary}", "{key}\u202e: {summary}", "{key}: " + "{summary}" * 400):
+            code, _ = self.run_main("repo", "set", "--commit", template)
+            self.assertNotEqual(code, 0, repr(template[:20]))
+            self.assertFalse((self.home / "repos.json").exists())
+
+
+class RepoSet(CommandCase):
+    def stored(self):
+        return config.read_json(self.home / "repos.json")
+
+    def test_one_repository_needs_no_name(self):
+        self.git = FakeGit(backend())
+        code, out = self.run_main("repo", "set", "--commit", "{key} - {summary}")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines(), ["set:", "  repos.demo-backend.commit = {key} - {summary}",
+                                            "repository demo-backend: stored"])
+        self.assertEqual(self.stored(), {BACKEND: {"commit": "{key} - {summary}"}})
+        self.run_main("repo", "set", "--branch", "{type}/{key}")
+        self.assertEqual(self.stored(), {BACKEND: {"commit": "{key} - {summary}", "branch": "{type}/{key}"}})
+
+    def test_several_repositories_need_the_name_of_one(self):
+        code, out = self.run_main("repo", "set", ".", "--branch", "{type}/{key}")
+        self.assertEqual((code, out), (3, "error: this folder holds several repositories: pass --repo with one of "
+                                          "demo-backend, demo-frontend\n"))
+        code, out = self.run_main("repo", "set", ".", "--repo", "nope", "--branch", "{type}/{key}")
+        self.assertEqual(code, 3)
+        self.assertIn("no repository 'nope' here", out)
+        self.assertFalse(self.home.exists())
+        code, out = self.run_main("repo", "set", ".", "--repo", "demo-frontend", "--branch", "{type}/{key}")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.stored(), {FRONTEND: {"branch": "{type}/{key}"}})
+
+    def test_a_dry_run_writes_nothing(self):
+        self.git = FakeGit(backend())
+        code, out = self.run_main("repo", "set", "--commit", "{key}: {summary}", "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("dry run: nothing is written"))
+        self.assertFalse(self.home.exists())
+
+    def test_a_template_that_cannot_be_right_stores_nothing(self):
+        self.git = FakeGit(backend())
+        for argv, said in ((["--commit", "{summary}"], "must contain {key}"),
+                           (["--branch", "{type}/{ticket}"], "placeholders are"),
+                           (["--commit", "{key}: {summary}", "--branch", "x"], "must contain"),
+                           ([], "pass --commit TEMPLATE, --branch TEMPLATE or both")):
+            code, out = self.run_main("repo", "set", *argv)
+            self.assertEqual(code, 3, argv)
+            self.assertIn(said, out)
+        self.assertFalse(self.home.exists())
+
+    def test_what_was_stored_under_the_new_ssh_host_is_kept_and_rewritten(self):
+        self.git = FakeGit(backend())
+        config.write_json(self.home / "repos.json", {"ssh." + BACKEND: {"commit": "{key} / {summary}"}})
+        self.assertEqual(S.context(".", self.git)["repos"][0]["commit"], "{key} / {summary}")
+        self.run_main("repo", "set", "--branch", "{type}/{key}")
+        self.assertEqual(self.stored(), {BACKEND: {"commit": "{key} / {summary}", "branch": "{type}/{key}"}})
+        self.assertEqual(self.fake.calls, [])
 
 
 class BaseCommand(CommandCase):
@@ -716,7 +806,7 @@ class PullRequestLink(FlowCase):
     def test_a_branch_without_a_key_asks_for_the_ticket(self):
         self.git.on["demo-backend"] = "feature/add-the-export-button"
         lines = self.lines("pr", "link")
-        self.assertIn("  ticket: no DEMO key in the branch name; pass --ticket KEY", lines)
+        self.assertIn("  ticket: no reachable ticket key in the branch name; pass --ticket KEY", lines)
         self.assertFalse([l for l in lines if l.startswith("  title:")])
         self.assertEqual(self.fake.calls, [])
         self.assertIn("  title: DEMO-12: Add the export button", self.lines("pr", "link", "--ticket", "DEMO-12"))
@@ -734,13 +824,14 @@ class PullRequestLink(FlowCase):
         self.assertIn("pass --sprint N", lines[-1])
         self.assertIn("  title: (fix/sprint28/DEMO-12): Add the export button",
                       self.lines("pr", "link", "--type", "fix", "--sprint", "28"))
-        self.templates(commit=None)
-        self.assertIn("  title: no commit template stored; run: adria setup", self.lines("pr", "link"))
+        (self.home / "repos.json").unlink()
+        self.git = FakeGit(backend(subjects=["wip"]))
+        self.git.on["demo-backend"] = WORK
+        self.assertIn("  title: no commit template stored or found in the history; run: "
+                      "adria repo set --repo demo-backend --commit TEMPLATE", self.lines("pr", "link"))
 
     def test_another_host_has_no_known_link(self):
         remote = "git.example.test/acme/demo-backend"
-        path = self.home / "projects" / "DEMO.json"
-        path.write_text(path.read_text(encoding="utf-8").replace(BACKEND, remote), encoding="utf-8")
         self.git = FakeGit(S.Repo(backend().path, remote, [], ["develop"]))
         self.git.on["demo-backend"] = WORK
         lines = self.lines("pr", "link")
