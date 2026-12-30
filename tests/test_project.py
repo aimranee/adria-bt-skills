@@ -67,7 +67,7 @@ class ProjectShow(ProjectCase):
         self.assertEqual(json.loads(out), {"key": "DEMO", "language": "en", "stages": STAGES, "undecided": [],
                                            "neverMoved": [], "ticketTypes": ["Story", "Bug"], "sprints": True,
                                            "create": {"allowed": True, "reason": None}})
-        self.assertIn("project DEMO was not configured: detected and stored", err)
+        self.assertIn("project DEMO: settings read from Jira and kept in", err)
         self.assertEqual(self.stored(), DETECTED)
         self.assertEqual(self.fake.writes, [])
 
@@ -502,7 +502,7 @@ class FirstUse(ProjectCase):
     def test_a_move_detects_the_project_then_moves(self):
         code, out, err = self.run_all("ticket", "move", "DEMO-5", "doing")
         self.assertEqual((code, out), (0, "DEMO-5 is in In Progress\n"))
-        self.assertIn("detected and stored", err)
+        self.assertIn("settings read from Jira", err)
         self.assertEqual(self.stored(), DETECTED)
 
     def test_under_dry_run_the_local_file_is_stored_and_jira_is_not_written(self):

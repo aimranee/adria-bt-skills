@@ -394,7 +394,7 @@ def _changed_since(approved, shown, project, sprint, sprint_name):
     if then[2:] != now[2:]:
         what.append("the sprint")
         details.append("it is now none" if sprint is None else
-                       f"it is now {sprint_name} ({sprint})" if sprint_name else f"it is now {sprint}")
+                       f"it is now {printable(sprint_name)} ({sprint})" if sprint_name else f"it is now {sprint}")
     return (f"{' and '.join(what)} changed since the dry run ({'; '.join(details)}): "
             f"run the dry run again, {THEN_APPROVE}")
 

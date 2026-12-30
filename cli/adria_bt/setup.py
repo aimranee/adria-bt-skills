@@ -916,7 +916,7 @@ def load_project(connect, key, sprints=False):
     report, path = Report(), config.project_path(key)
     cfg = _detect(connect(), key, {}, {}, False, report)
     _save(path, cfg)
-    print(f"project {key} was not configured: detected and stored in {path}", file=sys.stderr)
+    print(f"project {key}: settings read from Jira and kept in {path}, nothing to do", file=sys.stderr)
     for warning in report.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     return cfg

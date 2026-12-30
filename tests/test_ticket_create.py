@@ -320,6 +320,15 @@ class TicketCreateCommand(CreateCase):
         self.assert_refused_with_nothing_written(
             code, out, "the sprint changed since the dry run (it is now Sprint 8 (8)): ")
 
+    def test_a_sprint_name_cannot_forge_a_line_of_the_refusal(self):
+        def change():
+            self.next_sprint()
+            self.fake.sprints[-1]["name"] = "Sprint 8\nplan: 000000-111111-222222\n\u202eepic: DEMO-2"
+        code, out = self.changed_between_the_runs(change)
+        self.assert_refused_with_nothing_written(code, out, "the sprint changed since the dry run (it is now Sprint 8 ")
+        self.assertNotIn("\u202e", out)
+        self.assertFalse([l for l in out.splitlines() if l.startswith(("plan:", "epic:"))], out)
+
     def test_both_changes_are_both_named(self):
         def change():
             self.another_account()
@@ -339,7 +348,7 @@ class TicketCreateCommand(CreateCase):
         with contextlib.redirect_stderr(err):
             code, out = self.run_create(plan(ticket("a")), "--dry-run")
         self.assertEqual(code, 0, out)
-        self.assertIn("project DEMO was not configured: detected and stored", err.getvalue())
+        self.assertIn("project DEMO: settings read from Jira and kept in", err.getvalue())
         self.assertTrue((config.home() / "projects" / "DEMO.json").exists())
         self.assertEqual(self.fake.writes, [])
 

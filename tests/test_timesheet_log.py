@@ -231,6 +231,76 @@ class BudgetLine(TimesheetCase):
         self.app.phases["DEMO"][1] = {"idPhase": 3, "nomPhase": "Build", "closed": False}
         self.assertIn("DEMO has 2 open budget lines named", self.refused(entry(budgetLine="Build"))[0])
 
+    def test_a_default_written_a_little_differently_is_the_default_when_no_line_is_named(self):
+        self.app.default_phases["DEMO-5"] = "build "
+        self.assertEqual(self.line(), "Build")
+        self.app.phases["DEMO"][0]["closed"] = True
+        self.assertEqual(self.refused(entry()), ["2026-11-16 DEMO-5: its default budget line 'build ' is closed"])
+
+    def test_a_default_that_could_be_several_lines_is_not_guessed(self):
+        self.app.default_phases["DEMO-5"] = "BUILD"
+        self.app.phases["DEMO"][1]["nomPhase"] = "build"
+        self.app.phases["DEMO"].append({"idPhase": 3, "nomPhase": "Run", "closed": False})
+        self.assertEqual(self.refused(entry()),
+                         ["2026-11-16 DEMO-5: its default budget line 'BUILD' could be Build, build; name one of them in "
+                          '"budgetLine" of the entry'])
+        self.assertEqual(self.named("build")["value"], 2)
+
+    def test_a_default_that_may_be_a_closed_line_says_so(self):
+        self.app.default_phases["DEMO-5"] = "BUILD"
+        self.app.phases["DEMO"][0]["closed"] = True
+        self.app.phases["DEMO"][1]["nomPhase"] = "build"
+        self.assertIn("could be Build (closed), build; name one of them", self.refused(entry())[0])
+
+    def test_accents_and_spaces_written_another_way_are_the_same_name(self):
+        self.app.phases["DEMO"][0].update(nomPhase="De\u0301veloppement  web", closed=True)
+        self.app.default_phases["DEMO-5"] = "D\u00e9veloppement web"
+        self.assertIn("is closed", self.refused(entry())[0])
+
+    def test_a_default_that_no_line_has_is_said_on_the_entry(self):
+        self.app.phases["DEMO"][0]["closed"] = True
+        for default, note in (("Gone", " | its default budget line 'Gone' is not one of DEMO's"), (None, "")):
+            self.app.default_phases["DEMO-5"] = default
+            line = self.prepare(entry()).lines[0]
+            self.assertIn("[Run]", line)
+            self.assertEqual(line.partition("[Run] | ")[2], entry()["description"] + note)
+
+    def twins(self, second_closed):
+        self.app.phases["DEMO"] = [{"idPhase": 1, "nomPhase": "Build", "closed": second_closed},
+                                   {"idPhase": 3, "nomPhase": "Build", "closed": False},
+                                   {"idPhase": 2, "nomPhase": "Run", "closed": False}]
+
+    def test_a_default_that_a_closed_line_and_an_open_one_are_named_is_the_open_one(self):
+        self.twins(True)
+        for default in ("Build", "build "):
+            self.app.default_phases["DEMO-5"] = default
+            self.assertEqual(self.prepare(entry()).items[0][2]["phase"]["value"], 3, default)
+
+    def test_a_default_that_two_open_lines_are_named_is_refused_as_such(self):
+        self.twins(False)
+        self.app.default_phases["DEMO-5"] = "Build"
+        self.assertEqual(self.refused(entry()), ["2026-11-16 DEMO-5: its default budget line 'Build' is the name of 2 open "
+                                                 "lines of DEMO; log this entry in MyTime itself"])
+
+    def test_a_line_without_a_name_is_never_the_default(self):
+        self.app.phases["DEMO"] = [{"idPhase": 1, "nomPhase": None, "closed": True},
+                                   {"idPhase": 2, "nomPhase": "Run", "closed": False}]
+        for default in ("Gone", None):
+            self.app.default_phases["DEMO-5"] = default
+            self.assertEqual(self.line(), "Run", default)
+
+    def test_a_digit_written_another_way_is_another_name(self):
+        self.app.phases["DEMO"][0]["nomPhase"] = "Lot 2"
+        self.app.default_phases["DEMO-5"] = "Lot \u00b2"
+        self.assertEqual(self.named("Run")["value"], 2)
+        self.assertIn("no default budget line and 2 open ones", self.refused(entry())[0])
+
+    def test_a_name_that_two_open_lines_share_is_logged_in_mytime_itself(self):
+        self.twins(False)
+        self.app.default_phases["DEMO-5"] = None
+        self.assertEqual(self.refused(entry(budgetLine="Build")),
+                         ["2026-11-16 DEMO-5: DEMO has 2 open budget lines named 'Build'; log this entry in MyTime itself"])
+
     def test_the_default_line_of_the_ticket_is_never_replaced(self):
         self.app.default_phases["DEMO-5"] = "Build"
         self.assertEqual(self.refused(entry(budgetLine="Run")),

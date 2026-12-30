@@ -88,6 +88,23 @@ class Branch(FlowCase):
         self.ticket(summary="x" * 80)
         self.assertEqual(self.lines("branch", "DEMO-12")[1], "  demo-backend: feature/DEMO-12-" + "x" * 50)
 
+    def test_a_cut_does_not_leave_a_lone_letter_at_the_end(self):
+        self.ticket(summary="Demo-App: Ajouter le nombre de rapports envoyés dans l'e-mail de rapport")
+        self.assertIn("  demo-backend: feature/DEMO-12-ajouter-le-nombre-de-rapports-envoyes-dans",
+                      self.lines("branch", "DEMO-12"))
+        self.ticket(summary="Demo-App: Move to plan b")   # not cut: the letter is the ticket's own word
+        self.assertIn("  demo-backend: feature/DEMO-12-move-to-plan-b", self.lines("branch", "DEMO-12"))
+
+    def test_a_service_desk_title_has_no_module_prefix(self):
+        # a client writes it: what stands before the colon is what the ticket is about
+        self.fake.project_types["DEMO"] = "service_desk"
+        self.ticket(summary="Excel report: the file has to be repaired")
+        self.assertIn("  demo-backend: feature/DEMO-12-excel-report-the-file-has-to-be-repaired",
+                      self.lines("branch", "DEMO-12"))
+        self.git = FakeGit(backend())
+        self.git.on["demo-backend"] = "feature/DEMO-12-excel-report"
+        self.assertIn("  title: DEMO-12: Excel report: the file has to be repaired", self.lines("pr", "link"))
+
     def test_the_sprint_number_comes_from_the_tickets_active_sprint(self):
         self.templates(branch="{type}/sprint{sprint}/{key}-{summary}")
         self.ticket(customfield_1=[{"id": 6, "name": "Sprint 6", "state": "closed"},
@@ -149,7 +166,7 @@ class Branch(FlowCase):
         with contextlib.redirect_stderr(err):
             lines = self.lines("branch", "OTHER-7")
         self.assertIn("  demo-backend: feature/OTHER-7-export-it", lines, "the title's own prefix is stripped")
-        self.assertIn("project OTHER was not configured: detected and stored", err.getvalue())
+        self.assertIn("project OTHER: settings read from Jira and kept in", err.getvalue())
         self.assertTrue((self.home / "projects" / "OTHER.json").exists())
         self.assertEqual(self.fake.writes, [])
 

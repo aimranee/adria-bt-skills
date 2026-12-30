@@ -147,19 +147,22 @@ def sprint_number(cfg, fields):
 
 
 def title_of(fields):
-    """The ticket's summary without its title prefix."""
+    """The ticket's summary without its title prefix. In a service desk there is none: a client wrote the title, and
+    what stands before a colon is what the ticket is about."""
     summary = fields["summary"]
-    return (summary.partition(":")[2] if setup.title_prefix(summary) else summary).strip()
+    desk = (fields.get("project") or {}).get("projectTypeKey") == "service_desk"
+    return (summary.partition(":")[2] if not desk and setup.title_prefix(summary) else summary).strip()
 
 
 def slug(text):
-    """Lower-case ASCII words joined by hyphens, at most SLUG_MAX characters, cut between words."""
+    """Lower-case ASCII words joined by hyphens, at most SLUG_MAX characters, cut between words and never right after a
+    lone letter: "dans l'e-mail" is cut to "dans", not "dans-l-e"."""
     text = unicodedata.normalize("NFKD", CONTRACTION_RE.sub("", text.lower()).translate(LIGATURES))
     words = re.sub(r"[^a-z0-9]+", "-", text.encode("ascii", "ignore").decode()).strip("-")
     if len(words) <= SLUG_MAX:
         return words
     head = words[:SLUG_MAX + 1]
-    return head.rsplit("-", 1)[0] if "-" in head else words[:SLUG_MAX]
+    return re.sub(r"(-[a-z])+$", "", head.rsplit("-", 1)[0]) if "-" in head else words[:SLUG_MAX]
 
 
 def _missing_lines(left, key):
