@@ -22,7 +22,7 @@ Before stating what a skill does, or that a step can be skipped, read `${CLAUDE_
 Three ways to join later:
 
 - **A Jira ticket that already exists and fits one session**, in any project, goes straight to `start`, with no spec. A bigger one goes through `spec` or `tickets` first, to be split into local tickets.
-- **A support ticket** is one of those, on its own key: `start` → `diagnose` when the cause is not known → `implement` → `pr`, which also drafts a reply to the client for the user to paste. It has to be assigned to the user first.
+- **A support ticket** is one of those, on its own key: `start` → `diagnose` when the cause is not known → `implement` → `pr`, which also drafts a reply to the client for the user to paste. adria moves it, and logs hours on it, only once it is assigned to the user.
 - **A bug without a ticket** goes to `diagnose`.
 
 Keep `challenge`, `spec` and `tickets` in one conversation, since each builds on what was said before it. Start a fresh one for each ticket: it carries what the work needs.

@@ -64,18 +64,18 @@ Write one description per repository, in `ticket.language`, else the `language` 
 - **Before:** <output, failing test run or screenshot>
 - **After:** <output, passing test run or screenshot>
 
-## Merge Danger
+## Merge risk
 
-**Door:** <one-way or two-way>, <why, when it is one-way>
+**Rollback:** <easy or hard>, <why, when it is hard>
 
-**Blast Radius:** <what could be affected if this goes wrong>
+**Affected:** <what could be affected if this goes wrong>
 ```
 
 In French: `## Résumé`; `## Preuves` with `**Avant :**` and `**Après :**`; `## Risques du merge` with `**Retour arrière :**` (`simple` or `difficile`) and `**Périmètre touché :**`.
 
 - **Summary**: skip preambles and keep it brief. The reviewer has the diff, so explain what it does not show instead of going file by file. What changed picks the view: pseudocode for logic, a call tree for control flow, a component tree for UI structure, a short file tree for a reorganisation, or a `diff` sketch of any of these when the shape around the change already exists. One is usually enough, next to the sentence it supports, with only the calls or files that matter, as text in a fenced block, because that reads the same everywhere.
-- **Evidence**: real output you got, trimmed to the lines that matter, with the command that gave it. Leave out **Before** when you have not seen the old behaviour fail. For a visual change, ask the user to add a screenshot when they paste.
-- **Merge Danger**: a two-way door is cheap to roll back. A data migration, a deletion or a changed public contract is one-way. When the ticket spans several repositories, name the other pull request and say which must be merged first.
+- **Evidence**: real output you got, trimmed to the lines that matter, with the command that gave it. Leave out **Before** when you have not seen the old behaviour fail, and say in a few words what code it ran on when that is not the target branch. For a visual change, ask the user to add a screenshot when they paste.
+- **Merge risk**: the rollback is easy when reverting the merge puts everything back. It is hard after a data migration, a deletion, or a change to something others already read, such as a file format or an API: say which. When the ticket spans several repositories, name the other pull request and say which must be merged first.
 
 ## 3. Push
 
@@ -97,7 +97,7 @@ Then ask, in plain text, to reply "done" once the pull request is open, or all o
 
 ## 5. Offer the move to `review`
 
-Once the user says it is open, run `adria ticket move <KEY> review --dry-run`. When it says the ticket is already there, tell the user and go to step 6. Otherwise show the `would move to` line and ask whether to move it, recommending it, so the team knows it is waiting for them. Only once approved, run `adria ticket move <KEY> review`.
+Once the user says it is open, run `adria ticket move <KEY> review --dry-run`. When it says the ticket is already there, tell the user and go to step 6. Otherwise ask whether to move it, naming its status now and the one in the `would move to` line, and recommending it, so the team knows it is waiting for them. Only once approved, run `adria ticket move <KEY> review`.
 
 - **Exit 3 that lists `adria project setup` commands**: nobody has said yet which status means waiting for review in this project. Ask which one, offering the best two of the listed statuses and "Never move tickets here" (the `=none` command), and saying that the answer is kept for this project. Run the command they chose, then, unless it was never, the dry run again. A `no command for the status` line names one that you never write a command for: say that its name holds characters a shell could run, and leave that move to the user in Jira.
 - **Exit 2 that says tickets are `never moved to` this stage, or that Jira `offers you no status change`**: this is normal. Go on, and say in step 6 that the ticket keeps its status.
@@ -108,7 +108,7 @@ Once the user says it is open, run `adria ticket move <KEY> review --dry-run`. W
 
 Say in a line or two what is in review and whether the ticket moved.
 
-**A service-desk ticket**, which `adria ticket get` marks `service desk`: draft a reply to the client, in a code block, for the user to paste in Jira if they want, since adria posts none. It is two to four sentences in the client's language: the problem as they reported it, what will change for them, and that the correction is being checked and is not available yet, without a date. Draw it only from the ticket's description and the comments marked `[client-visible]`: any other comment, other tickets, branches, code and the names of colleagues stay out.
+**A service-desk ticket**, which `adria ticket get` marks `service desk`: draft a reply to the client, in a code block, for the user to paste in Jira if they want, since adria posts none. It is two to four sentences in the client's language: the problem as they reported it, what will change for them, and that the correction is being checked and is not available yet, without a date. Draw it only from the ticket's description and the comments marked `[client-visible]`: any other comment, other tickets, branches, code and the names of colleagues stay out. It promises only what this change does: when that is less than they asked for, or a diagnosis left open whether the change reaches them, tell the user what is left or to check, outside the reply, before they send it.
 
 Then propose the next step and stop:
 

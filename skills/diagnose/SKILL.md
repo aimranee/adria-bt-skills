@@ -5,7 +5,7 @@ description: Diagnosis loop for hard bugs and performance regressions. Use whene
 
 # Diagnosing bugs
 
-A discipline for hard bugs, with a **short path** for the others. Phase 1 always comes first. Once its loop is red, take one look at the code it points to, or at the last commit that touched it. When that look shows the cause, prove that one cause: change that one thing, and the loop goes green. Then go to Phase 5, and tell the user in one line that you went straight to the cause and why. When it does not, the full discipline applies, phase by phase.
+A discipline for hard bugs, with a **short path** for the others. Phase 1 always comes first. Once its loop is red, take one look at the code it points to, or at the last commit that touched it. When that look shows the cause, prove that one cause: change that one thing, and the loop goes green. Check too that the application reaches that code the way the user did (second box of Phase 2): a proven defect that nothing calls is not the one reported. Then go to Phase 5, and tell the user in one line that you went straight to the cause and why. When it does not, the full discipline applies, phase by phase.
 
 When exploring the codebase, read `GLOSSARY.md` (if it exists) to get a clear mental model of the relevant modules, and check the decision records in `docs/adr/` for the area you are touching.
 
@@ -101,6 +101,7 @@ Run the loop. Watch it go red as the bug appears.
 Confirm:
 
 - [ ] The loop produces the failure mode the **user** described, not a different failure that happens to be nearby. Wrong bug = wrong fix.
+- [ ] The application reaches the code the loop drives, the way the user did. When it cannot, for example because a caller stops first, the defect is real but does not explain the report yet: another version, other data or another setting is involved. Find out which, or ask, with "I do not know" among the options.
 - [ ] The failure is reproducible across multiple runs (or, for non-deterministic bugs, reproducible at a high enough rate to debug against).
 - [ ] You have captured the exact symptom (error message, wrong output, slow timing) so later phases can verify the fix actually addresses it.
 
@@ -178,7 +179,7 @@ When it was not fixed, keep the one repro that shows the bug in the system temp 
 
 ## Outcome
 
-Answer first, and keep it short: the cause, the commit that introduced it when one `git log` on the line or the file shows it, the proof (one failing output, shown once), the command that shows the bug, and whether it is fixed. If it is not, add where the regression test belongs, or that no existing place for a test reaches the bug. Give each path once. Redact it, and leave out the hypotheses that fell: the skills below work from the cause and its proof.
+Answer first, and keep it short: the cause, the commit that introduced it when one `git log` on the line or the file shows it, the proof (one failing output, shown once), the command that shows the bug, and whether it is fixed. If it is not, add where the regression test belongs, or that no existing place for a test reaches the bug. Give each path once. When the cause leaves part of the report unexplained, say which part, and what the user has to check. Redact it, and leave out the hypotheses that fell: the skills below work from the cause and its proof.
 
 When another skill called this one, return to it. When the user asked for it directly, propose the next step and stop: a bulleted list, one option per item, any slash command in backticks, with a few words on what it does, with the real key written in. Tell the user to start it by typing the command: a "yes" starts nothing.
 

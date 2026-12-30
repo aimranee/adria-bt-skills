@@ -60,7 +60,7 @@ When the shape of the interface is itself in question, aim for a **deep module**
 - **One slice at a time.** One seam, one test, one minimal implementation per cycle.
 - **Refactoring is not part of the loop.** It belongs to the review stage (`adria-bt:code-review`), not the red → green implementation cycle.
 
-The loop is over when every behaviour agreed for this work has a test that was red and is now green.
+The loop is over when every behaviour agreed for this work has a test that was red and is now green. One that has to stay as it is has a test that was green before the change and still is.
 
 ## Next
 

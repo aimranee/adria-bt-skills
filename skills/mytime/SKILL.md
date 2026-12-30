@@ -74,9 +74,9 @@ Show one table: day, ticket and title, hours, office or remote, description. The
 - Few tickets, two to five in a week, rather than a scatter.
 - The description is one line in `ticket.language`, else the `language` of the ticket's project, else the language the user writes in, saying what was done, drawn from the commits.
 - Office or remote follows what the user's logged entries show. With nothing to follow, write office.
-- **To confirm** marks each row that rests on no direct evidence: a day filled from the days around it, a place you assumed, today when it is not over.
+- **To confirm** marks each row that rests on no direct evidence: a day filled from the days around it, a place you assumed, today when it is not over and the user did not give its hours.
 
-Then ask one question: are these entries right? It gives the number of entries, the total hours and each row to confirm. The options are "They are right", recommended, which also accepts the rows to confirm, and "Change something". Apply any change, show only the days that changed, and ask again.
+When the user's message gave the day, the tickets and the hours, and no row is to confirm, show neither the list of step 3 nor this table: go straight to step 5, which shows the entries and asks before writing. Otherwise ask one question: are these entries right? It gives the number of entries, the total hours and each row to confirm. The options are "They are right", recommended, which also accepts the rows to confirm, and "Change something". Apply any change, show only the days that changed, and ask again.
 
 ## 5. Dry run, then write
 
@@ -90,8 +90,8 @@ Write the plan as UTF-8 JSON to `adria-mytime-<first date>.json` in a temporary 
 
 Run `adria mytime log "<plan>" --dry-run`.
 
-- **Exit 0**: keep the fingerprint from the `plan:` line. Show the entry lines as they are, then the `logged + planned = total` line of each day: the entry lines carry the budget line and the final type, which the table did not have and which are sent to MyTime. Only the `DRY-RUN` lines stay out. Ask whether to write them, recommending it. The question gives the number of entries and the total hours, and says that an entry cannot be edited or deleted from here.
-- **Exit 2**: nothing was written. Show the reasons, agree the change with the user, and run the dry run again. For `not assigned to you`, they pick another ticket or assign it to themselves in Jira. When a ticket has no default budget line and the reason names several open ones, ask which one, recommending one only for a reason you can state, and add `"budgetLine": "<its exact name>"` to every entry of that project refused for it. For any other budget line reason, they set one in MyTime or pick another ticket. For `already submitted`, take that week out of the plan, as in step 2. For `could not check whether the week`, run the dry run again once, and stop if it says so again.
+- **Exit 0**: keep the fingerprint from the `plan:` line. Show the entry lines as they are, then the `logged + planned = total` line of each day: the entry lines carry the budget line and the final type, which the table did not have and which are sent to MyTime. Only the `DRY-RUN` lines stay out. When a description rests on no commit and no word of the user, say so under the lines, with what you drew it from, so the approval covers it. Ask whether to write them, recommending it. The question gives the number of entries and the total hours, and says that an entry cannot be edited or deleted from here.
+- **Exit 2**: nothing was written. Show the reasons, agree the change with the user, and run the dry run again. For `not assigned to you`, they pick another ticket or assign it to themselves in Jira. When the reason names several budget lines and says to name one of them, ask which of the open ones, recommending one only for a reason you can state, and saying so when a closed one may be the ticket's default. Then add `"budgetLine": "<its exact name>"` to every entry of that project refused for it. When the reason says to log the entry in MyTime itself, take that entry out of the plan and tell the user it is theirs to log there. For any other budget line reason, they set one in MyTime or pick another ticket. For `already submitted`, take that week out of the plan, as in step 2. For `could not check whether the week`, run the dry run again once, and stop if it says so again.
 
 Only once approved, run `adria mytime log "<plan>" --approved <fingerprint>` and report the `written` lines and the `read back:` totals.
 
